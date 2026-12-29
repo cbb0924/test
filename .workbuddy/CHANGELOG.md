@@ -21,7 +21,7 @@
   - `App/Features/Reader/ReaderSupport.swift`、`App/Features/Reader/ReaderVideoView.swift`
   - `Tests/LegadoCoreTests/BookSourceSwitchServiceTests.swift`、`Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
 - **验证**：JS 兼容层经 Node 语法检查与模拟 harness 断言通过（AES/CBC、AES/ECB、3DES/CBC 加解密、digestHex、HMacBase64）；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净。
-- **构建记录**：待构建。
+- **构建记录**：commit `8ea8ffd`，GitHub Actions `Build IPA` [run #8](https://github.com/cbb0924/test/actions/runs/52544950278) 结论 `success`（前 4 次尝试排队阶段未分配到 macOS runner 被取消，第 5 次成功）；产物 `artifacts/legado-unsigned.ipa`（SHA256 `7d6073696c1fa3cdb988f85dca25c66250b73ced02c2b554425cd5d1e13d91c9`）。
 
 ## 2026-12-29（多模块 / 视频播放 / 书源审计与依赖兼容层）
 

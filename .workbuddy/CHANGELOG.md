@@ -2,6 +2,19 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（发现页置顶书源标签）
+
+- **类型**：功能 / 书源列表
+- **改动摘要**：
+  1. 发现页书源列表为置顶的书源增加「置顶」小标签：`ExploreSourceRow` 名称旁显示 `pin.fill` + 「置顶」胶囊（珊瑚色文字/浅底，深浅色模式自适应，`accessibilityLabel("已置顶")`）。
+  2. 显式持久化置顶状态：新增 `PinnedSourceStore`（`UserDefaults` key `explore.pinnedSourceIDs`），`SourceLibraryModel.pinToTop` 记录置顶源并让序号恒为 `min(当前最小序号, 0) - 1`（保证置顶项始终排在最前）；删除书源时同步清理；`SourceCatalogIndex.Entry` 新增 `isPinned`，随目录索引重建刷新 UI。
+  3. 新增单测 `pinToTopMarksSourcePinnedAndPersistsAcrossLaunches`：置顶后排序与标签状态、重启后保持、删除后清理。
+- **关键文件**：
+  - `App/Features/Sources/SourceLibraryModel.swift`、`App/Features/Explore/ExploreView.swift`
+  - `Tests/LegadoAppModelsTests/SourceCatalogIndexTests.swift`
+- **验证**：`git diff --check` 与尾随空格检查干净；`scripts/tests` 8 项单测通过；Swift 单测随 CI 构建校验。
+- **构建记录**：待构建。
+
 ## 2026-12-30（视频全屏播放体验 + 书源脚本兼容层补全）
 
 - **类型**：体验修复 / 规则引擎 / 书源兼容

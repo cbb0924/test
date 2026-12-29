@@ -351,10 +351,15 @@ private struct ExploreSourceRow: View {
                 }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.name)
-                    .font(.system(size: nameSize, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(entry.name)
+                        .font(.system(size: nameSize, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    if entry.isPinned {
+                        ExplorePinnedBadge()
+                    }
+                }
                 Text(entry.subtitle)
                     .font(.caption)
                     .foregroundStyle(ReadingTheme.ink.opacity(0.55))
@@ -375,6 +380,24 @@ private struct ExploreSourceRow: View {
                 .shadow(color: .black.opacity(0.035), radius: 12, y: 6)
         }
         .contentShape(RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct ExplorePinnedBadge: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "pin.fill")
+                .font(.system(size: 8, weight: .semibold))
+            Text("置顶")
+                .font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(ReadingTheme.coral)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(ReadingTheme.coral.opacity(0.14), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("已置顶")
     }
 }
 

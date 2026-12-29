@@ -179,6 +179,49 @@ struct SourceCatalogIndexTests {
         #expect(await repository.load().first?.enabled == false)
         #expect(await repository.singleUpdateCallCount == 0)
     }
+
+    @Test func pinToTopMarksSourcePinnedAndPersistsAcrossLaunches() async {
+        let suiteName = "SourceCatalogIndexTests.pin.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var first = BookSource(bookSourceUrl: "https://pin-first.test", bookSourceName: "甲书源")
+        first.enabled = true
+        first.enabledExplore = true
+        first.exploreUrl = "https://pin-first.test/explore"
+        first.customOrder = 3
+        var second = BookSource(bookSourceUrl: "https://pin-second.test", bookSourceName: "乙书源")
+        second.enabled = true
+        second.enabledExplore = true
+        second.exploreUrl = "https://pin-second.test/explore"
+        second.customOrder = 4
+
+        let repository = InMemoryBookSourceRepository(sources: [first, second])
+        let store = PinnedSourceStore(defaults: defaults)
+        let model = SourceLibraryModel(repository: repository, pinnedStore: store)
+        await model.load()
+        #expect(model.catalogIndex.exploreEntries.map(\.id) == [first.id, second.id])
+        #expect(model.catalogIndex.exploreEntries.allSatisfy { !$0.isPinned })
+
+        await model.pinToTop(sourceID: second.id)
+        await model.waitForLibraryWrites()
+        #expect(model.catalogIndex.exploreEntries.map(\.id) == [second.id, first.id])
+        #expect(model.catalogIndex.exploreEntries.map(\.isPinned) == [true, false])
+        #expect(store.load() == [second.id])
+
+        let relaunched = SourceLibraryModel(
+            repository: repository,
+            pinnedStore: PinnedSourceStore(defaults: defaults)
+        )
+        await relaunched.load()
+        #expect(relaunched.catalogIndex.exploreEntries.first?.id == second.id)
+        #expect(relaunched.catalogIndex.exploreEntries.first?.isPinned == true)
+
+        await relaunched.remove(sourceIDs: [second.id])
+        await relaunched.waitForLibraryWrites()
+        #expect(store.load().isEmpty)
+    }
 }
 
 private actor FailingFirstSaveSourceRepository: BookSourceRepository {

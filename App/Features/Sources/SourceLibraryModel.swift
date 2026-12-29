@@ -48,6 +48,24 @@ enum SourceSortKey: String, CaseIterable, Sendable {
     }
 }
 
+/// Remembers which sources were pinned via "置顶" so the discover list can mark them.
+struct PinnedSourceStore {
+    static let defaultsKey = "explore.pinnedSourceIDs"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> Set<String> {
+        Set(defaults.stringArray(forKey: Self.defaultsKey) ?? [])
+    }
+
+    func save(_ sourceIDs: Set<String>) {
+        defaults.set(sourceIDs.sorted(), forKey: Self.defaultsKey)
+    }
+}
+
 /// Precomputed read-only projection of the source catalog so large lists
 /// (thousands of book sources) filter, sort, group, and render without
 /// scanning or diffing full `BookSource` rule payloads inside SwiftUI `body`.
@@ -67,11 +85,12 @@ struct SourceCatalogIndex: Sendable {
         let lastUpdateTime: Int64
         let respondTime: Int64
         let customOrder: Int
+        let isPinned: Bool
         fileprivate let foldedName: String
         fileprivate let foldedURL: String
         fileprivate let foldedGroups: [String]
 
-        init(source: BookSource) {
+        init(source: BookSource, isPinned: Bool = false) {
             let parsedGroups = source.groups
             id = source.id
             name = source.bookSourceName
@@ -89,6 +108,7 @@ struct SourceCatalogIndex: Sendable {
             lastUpdateTime = source.lastUpdateTime
             respondTime = source.respondTime
             customOrder = source.customOrder
+            self.isPinned = isPinned
             foldedName = Self.fold(source.bookSourceName)
             foldedURL = Self.fold(source.bookSourceUrl)
             foldedGroups = parsedGroups.map(Self.fold)
@@ -149,7 +169,7 @@ struct SourceCatalogIndex: Sendable {
     let sourcesByID: [String: BookSource]
     private let queryMemo = QueryMemo()
 
-    init(sources: [BookSource] = []) {
+    init(sources: [BookSource] = [], pinnedSourceIDs: Set<String> = []) {
         var projected: [Entry] = []
         projected.reserveCapacity(sources.count)
         var byID: [String: BookSource] = [:]
@@ -161,7 +181,7 @@ struct SourceCatalogIndex: Sendable {
         var active = 0
 
         for source in sources {
-            let entry = Entry(source: source)
+            let entry = Entry(source: source, isPinned: pinnedSourceIDs.contains(source.id))
             projected.append(entry)
             byID[source.id] = source
             if source.enabled {
@@ -305,6 +325,8 @@ final class SourceLibraryModel: ObservableObject {
     private let repository: any BookSourceRepository
     private let importer = BookSourceImporter()
     private let importTransport: any HTTPTransport
+    private let pinnedStore: PinnedSourceStore
+    private var pinnedSourceIDs: Set<String>
     private var hasLoadedSources = false
     private var loadTask: Task<Void, Error>?
     private var saveTask: Task<Result<Void, Error>, Never>?
@@ -322,15 +344,17 @@ final class SourceLibraryModel: ObservableObject {
     }
 
     private func rebuildCatalogIndex() {
-        catalogIndex = SourceCatalogIndex(sources: sources)
+        catalogIndex = SourceCatalogIndex(sources: sources, pinnedSourceIDs: pinnedSourceIDs)
         catalogRevision &+= 1
     }
 
     init(repository: any BookSourceRepository, importTransport: any HTTPTransport = URLSessionHTTPTransport.shared,
-         inspectionDirectory: URL? = nil) {
+         inspectionDirectory: URL? = nil, pinnedStore: PinnedSourceStore = PinnedSourceStore()) {
         inspections = SourceInspections(directory: inspectionDirectory, transport: importTransport)
         self.repository = repository
         self.importTransport = importTransport
+        self.pinnedStore = pinnedStore
+        pinnedSourceIDs = pinnedStore.load()
     }
 
     static func live() -> SourceLibraryModel {
@@ -440,13 +464,24 @@ final class SourceLibraryModel: ObservableObject {
     func remove(at offsets: IndexSet) async {
         guard await readyToEdit(), offsets.allSatisfy(sources.indices.contains) else { return }
         var updated = sources
+        let removedIDs = Set(offsets.map { sources[$0].id })
         updated.remove(atOffsets: offsets)
+        prunePinnedSourceIDs(removedIDs)
         await persist(updated, successTitle: "已删除书源")
     }
 
     func remove(sourceIDs: Set<String>) async {
         guard !sourceIDs.isEmpty, await readyToEdit() else { return }
+        prunePinnedSourceIDs(sourceIDs)
         await persist(sources.filter { !sourceIDs.contains($0.id) }, successTitle: "已删除 \(sourceIDs.count) 个书源")
+    }
+
+    private func prunePinnedSourceIDs(_ removedIDs: Set<String>) {
+        let remaining = pinnedSourceIDs.subtracting(removedIDs)
+        guard remaining != pinnedSourceIDs else { return }
+        pinnedSourceIDs = remaining
+        pinnedStore.save(remaining)
+        rebuildCatalogIndex()
     }
 
     func setEnabled(_ enabled: Bool, for sourceID: String) async {
@@ -462,7 +497,12 @@ final class SourceLibraryModel: ObservableObject {
         var updated = sources
         guard let index = updated.firstIndex(where: { $0.id == sourceID }) else { return }
         let minOrder = updated.map(\.customOrder).min() ?? 0
-        updated[index].customOrder = minOrder - 1
+        // Pinned sources always sort before the default order so older pinned items stay marked.
+        updated[index].customOrder = min(minOrder, 0) - 1
+        if pinnedSourceIDs.insert(sourceID).inserted {
+            pinnedStore.save(pinnedSourceIDs)
+            rebuildCatalogIndex()
+        }
         await persist(updated, singleUpdate: updated[index], successTitle: nil)
     }
 

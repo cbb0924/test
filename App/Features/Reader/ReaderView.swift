@@ -320,6 +320,8 @@ struct ReaderView: View {
     var body: some View {
         if model.isAudioBook {
             ReaderAudioView(model: model, library: library, activity: activity, onFinish: onFinish)
+        } else if model.isVideoBook {
+            ReaderVideoView(model: model, library: library, activity: activity, onFinish: onFinish)
         } else if isLocalEPUB, (sessionEPUBMode ?? defaultEPUBMode) == .original {
             EPUBReaderView(book: book, chapters: model.chapters, initialIndex: model.currentIndex,
                            restoresSavedLocation: sessionEPUBMode == nil, returnAnchor: originalLayoutAnchor) { chapterIndex, anchor, autoStartSpeech in
@@ -1248,7 +1250,6 @@ struct ReaderView: View {
                         }
                         moveChapter(direction, fromPageEdge: true)
                     })
-                comicToolbar
             }
         } else if pageAnimation == 3 {
             ReaderScrollView(
@@ -1295,37 +1296,6 @@ struct ReaderView: View {
             }
         }
         .accessibilityIdentifier("reader.comic.speed")
-    }
-
-    private var comicToolbar: some View {
-        HStack(spacing: 4) {
-            Button("上一章") { moveChapter(-1) }.disabled(!model.canGoPrevious)
-            Spacer(minLength: 0)
-            Button(action: toggleComicAutoPaging) {
-                Image(systemName: comicAutoPaging ? "pause.fill" : "play.fill")
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(comicAutoPaging ? "暂停自动翻页" : "自动翻页")
-            .accessibilityIdentifier("reader.comic.auto")
-            Text("\(currentPage) / \(totalPages)")
-                .font(.caption.monospacedDigit())
-                .accessibilityIdentifier("reader.comic.progress")
-            Menu {
-                comicModePicker
-                comicSpeedPicker
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("漫画模式与翻页速度")
-            .accessibilityValue(comicMode.title)
-            Spacer(minLength: 0)
-            Button("下一章") { moveChapter(1) }.disabled(!model.canGoNext)
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .padding(.horizontal, 16)
-        .foregroundStyle(foregroundColor)
     }
 
     private func toggleComicAutoPaging() {
@@ -2188,17 +2158,19 @@ struct ReaderView: View {
                 ReaderStyleDivider(isEInk: isEInkChrome, inset: 16)
             }
 
-            ReaderChapterSlider(
-                directory: model.directory,
-                currentNumber: model.currentChapterNumber,
-                progress: chapterProgress,
+            ReaderChapterProgressSlider(
+                chapterNumber: model.currentChapterNumber,
+                chapterCount: model.directory.readableIndices.count,
+                position: min(max(readerPosition, 0), max(model.content.utf16.count, 1)),
+                contentLength: model.content.utf16.count,
                 canGoPrevious: model.canGoPrevious,
                 canGoNext: model.canGoNext,
                 isNight: isNightChrome,
                 isEInk: isEInkChrome,
                 onStepChapter: { direction in moveChapter(direction) }
-            ) { index in
-                if index != model.currentIndex { navigate(to: index) }
+            ) { target in
+                guard model.hasLoadedCurrentChapter else { return }
+                navigate(to: model.currentIndex, position: target, remembering: false)
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)

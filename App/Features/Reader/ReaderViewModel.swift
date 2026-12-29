@@ -316,7 +316,7 @@ final class ReaderViewModel: ObservableObject {
 
     private func updateImageBlocks() {
         hasImageContent = false
-        guard !isOfflineCopy else { imageBlocks = []; return }
+        guard !isOfflineCopy, !isVideoBook else { imageBlocks = []; return }
         let isComicBook = source?.bookSourceType == 2 || book.type == 2
         let allowBareURLs = isComicBook || source?.ruleContent?.imageStyle?.uppercased() == "FULL"
         guard allowBareURLs || content.range(of: "<img", options: .caseInsensitive) != nil
@@ -435,6 +435,12 @@ final class ReaderViewModel: ObservableObject {
     var isAudioBook: Bool {
         guard let source else { return false }
         return source.bookSourceType == 1 || (book.type == 1 && book.origin != "local" && source.id == book.origin)
+    }
+    /// Video / live sources (`bookSourceType == 4`): each chapter is an episode whose
+    /// content rule resolves to a stream URL instead of text.
+    var isVideoBook: Bool {
+        guard let source else { return false }
+        return source.bookSourceType == 4 || (book.type == 4 && book.origin != "local" && source.id == book.origin)
     }
     var chapterConfiguration: String? { source?.chapterConfiguration }
     let chapterCache: ChapterContentCache
@@ -937,8 +943,41 @@ final class ReaderViewModel: ObservableObject {
         return report
     }
 
+    /// Video chapters resolve to a stream address; keep the raw content rule result
+    /// away from text conversion, replacement rules and image parsing.
+    func loadVideoChapter(forceRefresh: Bool = false, clearCache: Bool = false) async throws -> ChapterContentReport {
+        guard isVideoBook, var source, let chapter = currentChapter, !chapter.isVolume else {
+            return .init(diagnostics: [.init(severity: .error, code: "video.chapter",
+                                              message: "目录中没有可播放的章节。", rule: book.bookUrl)])
+        }
+        source.bookSourceType = 4
+        let generation = chapterLoadGeneration
+        let requestedBook = book
+        if sourceCacheNeedsInvalidation {
+            await contentCoordinator.invalidate(bookURL: requestedBook.bookUrl)
+            guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
+            sourceCacheNeedsInvalidation = false
+        }
+        if clearCache {
+            try await chapterCache.remove(bookURL: requestedBook.bookUrl, chapterURL: chapter.url)
+            guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
+        }
+        let verified = pendingSourceContent
+        pendingSourceContent = nil
+        let report: ChapterContentReport
+        if let verified, !forceRefresh, !clearCache {
+            await contentCoordinator.saveContent(verified, book: requestedBook, chapter: chapter, source: source)
+            report = verified
+        } else {
+            report = await contentCoordinator.load(book: requestedBook, chapter: chapter, source: source,
+                                                   nextChapterURL: nextChapter?.url, forceRefresh: forceRefresh || clearCache).report
+        }
+        guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
+        return report
+    }
+
     func load(rules: [ReplaceRule], forceRefresh: Bool = false, prefetchNextChapter: Bool = true) async {
-        guard !isAudioBook, let chapter = currentChapter, !isLoading else { return }
+        guard !isAudioBook, !isVideoBook, let chapter = currentChapter, !isLoading else { return }
         let requestedIndex = currentIndex
         let requestedGeneration = chapterLoadGeneration
         if let stamp = initialContentStamp {

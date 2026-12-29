@@ -45,7 +45,29 @@ struct RootTabView: View {
         _selection = State(initialValue: initial)
     }
 
+    @AppStorage(AppModule.storageKey) private var activeModuleRaw = AppModule.reader.rawValue
+    private var activeModule: AppModule { AppModule(rawValue: activeModuleRaw) ?? .reader }
+
     var body: some View {
+        Group {
+            switch activeModule {
+            case .reader:
+                readerTabView
+            case .network:
+                NetworkModuleView()
+            case .extensionApp:
+                ExtensionAppView()
+            }
+        }
+        .tint(ReadingTheme.accent)
+        .toggleStyle(SwitchToggleStyle(tint: ReadingTheme.toggleTint))
+        .onChange(of: activeModuleRaw) { newValue in
+            let module = AppModule(rawValue: newValue) ?? .reader
+            AppModuleCoordinator.didActivateStoredModule(module)
+        }
+    }
+
+    private var readerTabView: some View {
         TabView(selection: $selection) {
             ReadingNavigationStack {
                 Group {
@@ -274,6 +296,7 @@ private struct BookshelfView: View {
     }
     @State private var showsGroupManager = false
     @State private var showsBookOrder = false
+    @State private var showsShelfMenu = false
     @AppStorage("bookshelfLayout") private var bookshelfLayout = BookshelfGridLayout.automatic
     @AppStorage("bookshelfSort") private var bookshelfSort = 0
     @AppStorage("showBookshelfUnreadCount") private var showUnreadCount = false
@@ -414,6 +437,26 @@ private struct BookshelfView: View {
         .sheet(isPresented: $showsBookOrder) {
             BookOrderView(groupID: currentGroup.id).environmentObject(library)
         }
+        .sheet(isPresented: $showsShelfMenu) {
+            BookshelfActionSheet(
+                group: currentGroup,
+                bookCount: books.count,
+                showUnreadCount: $showUnreadCount,
+                bookshelfLayout: $bookshelfLayout
+            ) { action in
+                switch action {
+                case .update:
+                    Task { await library.checkForUpdates(sourceLibrary: sources, group: currentGroup) }
+                case .textSearch: shelfTool = .search
+                case .offline: shelfTool = .downloads
+                case .localBook: showsLocalImporter = true
+                case .groups: showsGroupManager = true
+                case .files: shelfTool = .files
+                case .bookOrder: showsBookOrder = true
+                }
+            }
+            .environmentObject(library)
+        }
         .sheet(item: $editingRemark) { book in BookRemarkEditor(book: book) }
         .alert("书架操作失败", isPresented: Binding(
             get: { editingRemark == nil && library.errorMessage != nil },
@@ -501,48 +544,14 @@ private struct BookshelfView: View {
         if library.isCheckingUpdates {
             ProgressView().controlSize(.small).frame(width: 44, height: 44)
         } else {
-            Menu {
-                Button("更新目录", systemImage: "arrow.clockwise") {
-                    Task { await library.checkForUpdates(sourceLibrary: sources, group: group) }
-                }
-                Button("书架正文搜索", systemImage: "text.magnifyingglass") { shelfTool = .search }
-                Button("整书离线", systemImage: "arrow.down.circle") { shelfTool = .downloads }
-                Button("本地书", systemImage: "plus") { showsLocalImporter = true }
-                Button("书架分组", systemImage: "rectangle.3.group") { showsGroupManager = true }
-                Toggle("显示未读章节数", isOn: $showUnreadCount)
-                    .accessibilityIdentifier("bookshelf.showUnreadCount")
-                Menu("本分组设置", systemImage: "slider.horizontal.3") {
-                    Picker("书籍排序", selection: Binding(
-                        get: { group.bookSort },
-                        set: { sort in Task { await library.setGroupSort(group, sort: sort) } }
-                    )) {
-                        Text("跟随默认排序").tag(-1)
-                        ForEach(BookshelfSort.allCases) { sort in Text(sort.title).tag(sort.rawValue) }
-                    }
-                    Button("调整书籍顺序") { showsBookOrder = true }
-                        .disabled(bookCount < 2)
-                    Toggle("允许下拉更新", isOn: Binding(
-                        get: { group.enableRefresh },
-                        set: { enabled in Task { await library.setGroupRefreshEnabled(group, enabled: enabled) } }
-                    ))
-                    Toggle("仅更新已读至最新章的书", isOn: Binding(
-                        get: { group.onlyUpdateRead },
-                        set: { enabled in Task { await library.setGroupOnlyUpdateRead(group, enabled: enabled) } }
-                    ))
-                }
-                Menu("书架布局", systemImage: "square.grid.2x2") {
-                    layoutButton("列表", value: "list")
-                    layoutButton("紧凑列表", value: "compact")
-                    layoutButton("自动列数", value: BookshelfGridLayout.automatic)
-                    ForEach(2...6, id: \.self) { count in
-                        layoutButton("\(count) 列宫格", value: "grid\(count)")
-                    }
-                }
-                Button("文件管理", systemImage: "folder") { shelfTool = .files }
+            Button {
+                showsShelfMenu = true
             } label: {
                 ReadingToolbarIcon(systemName: "ellipsis")
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("更多")
+            .accessibilityIdentifier("bookshelf.more")
         }
     }
 
@@ -577,13 +586,137 @@ private struct BookshelfView: View {
         return Array(repeating: GridItem(.flexible(), spacing: BookshelfGridLayout.spacing, alignment: .top), count: count)
     }
 
-    @ViewBuilder
-    private func layoutButton(_ title: String, value: String) -> some View {
-        Button {
-            bookshelfLayout = value
-        } label: {
-            if bookshelfLayout == value { Label(title, systemImage: "checkmark") }
-            else { Text(title) }
+}
+
+/// Bookshelf "more" actions presented as a real sheet. Nested `Menu` submenus
+/// and `Toggle` rows rendered as disabled/empty entries in the system menu, so
+/// every action is a first-class list row here.
+private struct BookshelfActionSheet: View {
+    enum Action {
+        case update, textSearch, offline, localBook, groups, files, bookOrder
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var library: BookLibraryModel
+    let group: BookGroup
+    let bookCount: Int
+    @Binding var showUnreadCount: Bool
+    @Binding var bookshelfLayout: String
+    let onAction: (Action) -> Void
+
+    private var liveGroup: BookGroup {
+        library.groups.first(where: { $0.id == group.id }) ?? group
+    }
+
+    private var layouts: [(title: String, value: String)] {
+        [("列表", "list"), ("紧凑列表", "compact"), ("自动列数", BookshelfGridLayout.automatic)]
+            + (2...6).map { ("\($0) 列宫格", "grid\($0)") }
+    }
+
+    var body: some View {
+        ReadingNavigationStack {
+            List {
+                Section("书架") {
+                    actionRow("更新目录", icon: "arrow.clockwise") { run(.update) }
+                    actionRow("书架正文搜索", icon: "text.magnifyingglass") { run(.textSearch) }
+                    actionRow("整书离线", icon: "arrow.down.circle") { run(.offline) }
+                    actionRow("本地书", icon: "plus") { run(.localBook) }
+                    actionRow("书架分组", icon: "rectangle.3.group") { run(.groups) }
+                    actionRow("文件管理", icon: "folder") { run(.files) }
+                }
+
+                Section("显示") {
+                    Toggle(isOn: $showUnreadCount) {
+                        Label("显示未读章节数", systemImage: "number.circle")
+                    }
+                    .tint(ReadingTheme.toggleTint)
+                    .accessibilityIdentifier("bookshelf.showUnreadCount")
+                }
+
+                Section("本分组设置") {
+                    Picker(selection: Binding(
+                        get: { liveGroup.bookSort },
+                        set: { sort in Task { await library.setGroupSort(liveGroup, sort: sort) } }
+                    )) {
+                        Text("跟随默认排序").tag(-1)
+                        ForEach(BookshelfSort.allCases) { sort in Text(sort.title).tag(sort.rawValue) }
+                    } label: {
+                        Label("书籍排序", systemImage: "arrow.up.arrow.down")
+                    }
+                    Button {
+                        guard bookCount >= 2 else { return }
+                        run(.bookOrder)
+                    } label: {
+                        Label("调整书籍顺序", systemImage: "list.number")
+                            .foregroundStyle(bookCount >= 2 ? Color.primary : Color.secondary)
+                    }
+                    .disabled(bookCount < 2)
+                    Toggle(isOn: Binding(
+                        get: { liveGroup.enableRefresh },
+                        set: { enabled in Task { await library.setGroupRefreshEnabled(liveGroup, enabled: enabled) } }
+                    )) {
+                        Label("允许下拉更新", systemImage: "arrow.down.to.line")
+                    }
+                    .tint(ReadingTheme.toggleTint)
+                    Toggle(isOn: Binding(
+                        get: { liveGroup.onlyUpdateRead },
+                        set: { enabled in Task { await library.setGroupOnlyUpdateRead(liveGroup, enabled: enabled) } }
+                    )) {
+                        Label("仅更新已读至最新章的书", systemImage: "checkmark.seal")
+                    }
+                    .tint(ReadingTheme.toggleTint)
+                }
+
+                Section("书架布局") {
+                    ForEach(layouts, id: \.value) { layout in
+                        Button {
+                            bookshelfLayout = layout.value
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(layout.title).foregroundStyle(.primary)
+                                Spacer()
+                                if bookshelfLayout == layout.value {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(ReadingTheme.accent)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(bookshelfLayout == layout.value ? .isSelected : [])
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("书架操作")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .readerSheetAllowsInlineScrolling()
+    }
+
+    private func actionRow(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .foregroundStyle(.primary)
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func run(_ action: Action) {
+        dismiss()
+        // Let the sheet finish dismissing before the shelf pushes a destination
+        // or opens another sheet.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            onAction(action)
         }
     }
 }
@@ -1906,6 +2039,7 @@ private struct SettingsView: View {
                     profileHeader(topInset: geometry.safeAreaInsets.top)
                     LazyVStack(alignment: .leading, spacing: 24) {
                         appCard
+                        moduleSection
                         readingSection
                         rulesSection
                         settingSection("文件与存储") {
@@ -2016,6 +2150,15 @@ private struct SettingsView: View {
         .accessibilityElement(children: .combine)
         .accessibilityHint("查看关于与版本信息")
         .accessibilityIdentifier("profile.about")
+    }
+
+    private var moduleSection: some View {
+        settingSection("模块") {
+            settingLink("切换模块", icon: "square.stack.3d.up", showsSeparator: false) {
+                ModuleSwitcherView()
+            }
+            .accessibilityIdentifier("profile.switchModule")
+        }
     }
 
     private var readingSection: some View {

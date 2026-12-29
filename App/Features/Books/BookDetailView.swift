@@ -276,7 +276,9 @@ struct BookDetailView: View {
 
     private var readingLabel: some View {
         Group {
-            if model.book.type == 1 || model.source.bookSourceType == 1 {
+            if model.source.bookSourceType == 4 || model.book.type == 4 {
+                Label(model.book.hasStartedReading ? "继续播放" : "开始播放", systemImage: "play.rectangle.fill")
+            } else if model.book.type == 1 || model.source.bookSourceType == 1 {
                 Label(model.book.hasStartedReading ? "继续听书" : "开始听书", systemImage: "headphones")
             } else {
                 Text(model.book.durChapterIndex > 0 || model.book.durChapterPos > 0 ? "继续阅读" : "开始阅读")

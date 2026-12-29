@@ -832,6 +832,26 @@ public struct JavaScriptRuleEvaluator: Sendable {
             return authentication.map { Int(Int8(bitPattern: $0)) }
         }
         let formURLEncode: @convention(block) (String) -> String = { Self.formURLEncode($0) }
+        let digest: @convention(block) (String, Any?) -> [Int] = { algorithm, value in
+            let data = Self.byteData(from: value)
+            let normalized = algorithm.uppercased()
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: "_", with: "")
+            let bytes: [UInt8]
+            switch normalized {
+            case "MD5": bytes = Array(Insecure.MD5.hash(data: data))
+            case "SHA1": bytes = Array(Insecure.SHA1.hash(data: data))
+            case "SHA256": bytes = Array(SHA256.hash(data: data))
+            case "SHA384": bytes = Array(SHA384.hash(data: data))
+            case "SHA512": bytes = Array(SHA512.hash(data: data))
+            default: return []
+            }
+            return bytes.map { Int(Int8(bitPattern: $0)) }
+        }
+        let randomBytes: @convention(block) (Int) -> [Int] = { count in
+            let bounded = max(0, min(count, 65_536))
+            return (0..<bounded).map { _ in Int(Int8(bitPattern: UInt8.random(in: 0...255))) }
+        }
         var remainingSleepMilliseconds = 5_000.0
         let sleep: @convention(block) (Double) -> Void = { [weak context] milliseconds in
             guard milliseconds > 0 else { return }
@@ -851,6 +871,8 @@ public struct JavaScriptRuleEvaluator: Sendable {
         context.setObject(hexEncodeBytes, forKeyedSubscript: "__legadoHexEncodeBytes" as NSString)
         context.setObject(hmacSHA1, forKeyedSubscript: "__legadoHmacSHA1" as NSString)
         context.setObject(formURLEncode, forKeyedSubscript: "__legadoFormURLEncode" as NSString)
+        context.setObject(digest, forKeyedSubscript: "__legadoDigest" as NSString)
+        context.setObject(randomBytes, forKeyedSubscript: "__legadoRandomBytes" as NSString)
         context.evaluateScript(Self.javaImporterBootstrap)
     }
 
@@ -1102,6 +1124,14 @@ public struct JavaScriptRuleEvaluator: Sendable {
         java?.setObject(logValue, forKeyedSubscript: "toast" as NSString)
         java?.setObject(logValue, forKeyedSubscript: "longToast" as NSString)
         java?.setObject(urlEncode, forKeyedSubscript: "encodeURI" as NSString)
+        // Android exposes `java.htmlFormat` to pretty-print HTML. Rules mostly use
+        // it to coerce `result` into a string; keep the text unchanged so regexes
+        // written against the raw markup keep matching.
+        let htmlFormat: @convention(block) (Any?) -> String = { value in
+            guard let value, !(value is NSNull) else { return "" }
+            return Self.stringify(value)
+        }
+        java?.setObject(htmlFormat, forKeyedSubscript: "htmlFormat" as NSString)
         java?.setObject(getCookieHeader, forKeyedSubscript: "getCookieHeader" as NSString)
         java?.setObject(getCookieValue, forKeyedSubscript: "__getCookieValue" as NSString)
         java?.setObject(setCookie, forKeyedSubscript: "setCookie" as NSString)
@@ -2262,15 +2292,37 @@ public struct JavaScriptRuleEvaluator: Sendable {
             if (!Array.isArray(value)) throw new TypeError('Java byte[] required');
             return value;
           }
-          function JavaString(value) {
-            var text = new NativeString(Array.isArray(value) ? __legadoUTF8String(value) : (value == null ? '' : value));
+          function normalizeCharset(charset) {
+            if (charset == null) return 'UTF-8';
+            var name = typeof charset === 'string' ? charset
+              : (charset && typeof charset.name === 'function' ? charset.name() : NativeString(charset));
+            var upper = NativeString(name).toUpperCase().replace(/_/g, '-');
+            if (upper === 'UTF-8' || upper === 'UTF8') return 'UTF-8';
+            if (upper === 'ISO-8859-1' || upper === 'ISO8859-1' || upper === 'ISO-88591' ||
+                upper === 'LATIN1' || upper === 'US-ASCII' || upper === 'ASCII') return 'ISO-8859-1';
+            throw new Error('Unsupported charset: ' + name);
+          }
+          function encodeString(value, charset) {
+            var name = normalizeCharset(charset);
+            if (name === 'UTF-8') return __legadoUTF8Bytes(NativeString(value));
+            var text = NativeString(value), out = [];
+            for (var i = 0; i < text.length; i++) {
+              var code = text.charCodeAt(i) & 0xff;
+              out.push(code > 127 ? code - 256 : code);
+            }
+            return out;
+          }
+          function decodeBytes(bytes, charset) {
+            var name = normalizeCharset(charset);
+            if (name === 'UTF-8') return __legadoUTF8String(bytes);
+            var text = '';
+            for (var i = 0; i < bytes.length; i++) text += NativeString.fromCharCode(bytes[i] & 0xff);
+            return text;
+          }
+          function JavaString(value, charset) {
+            var text = new NativeString(Array.isArray(value) ? decodeBytes(value, charset) : (value == null ? '' : value));
             Object.defineProperty(text, 'getBytes', {
-              value: function (charset) {
-                if (charset && !/^utf-?8$/i.test(NativeString(charset))) {
-                  throw new Error('Unsupported charset: ' + charset);
-                }
-                return __legadoUTF8Bytes(NativeString(this));
-              }
+              value: function (charset) { return encodeString(NativeString(this), charset); }
             });
             return text;
           }
@@ -2369,6 +2421,13 @@ public struct JavaScriptRuleEvaluator: Sendable {
             getEncoder: function () { return Object.freeze({ encodeToString: this.encodeToString }); }
           });
           var Arrays = javaClass('Arrays', {
+            copyOf: function (bytes, length) {
+              checkedBytes(bytes);
+              var count = Math.max(0, Math.min(Number(length) || 0, 2097152));
+              var copied = bytes.slice(0, count);
+              while (copied.length < count) copied.push(0);
+              return copied;
+            },
             copyOfRange: function (bytes, from, to) {
               checkedBytes(bytes);
               if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from > bytes.length || to < from || to - from > 2097152) {
@@ -2392,6 +2451,316 @@ public struct JavaScriptRuleEvaluator: Sendable {
             parseBase64Binary: function (value) { return __legadoBase64DecodeBytes(NativeString(value)); },
             printHexBinary: function (bytes) { return __legadoHexEncodeBytes(checkedBytes(bytes)); }
           });
+          // ---- JDK-lite compatibility shims: collections, strings, bytes, digests ----
+          function attachListMethods(array) {
+            function define(name, value) {
+              Object.defineProperty(array, name, { value: value, configurable: true, writable: true });
+            }
+            define('add', function (first, second) {
+              if (arguments.length >= 2 && typeof first === 'number') this.splice(first, 0, second);
+              else this.push(first);
+              return true;
+            });
+            define('addAll', function (other) {
+              var source = Array.isArray(other) ? other : (other && typeof other.toArray === 'function' ? other.toArray() : []);
+              for (var i = 0; i < source.length; i++) this.push(source[i]);
+              return true;
+            });
+            define('get', function (index) { return this[index]; });
+            define('set', function (index, value) { var previous = this[index]; this[index] = value; return previous; });
+            define('remove', function (index) { return typeof index === 'number' ? this.splice(index, 1)[0] : false; });
+            define('size', function () { return this.length; });
+            define('isEmpty', function () { return this.length === 0; });
+            define('clear', function () { this.length = 0; });
+            define('contains', function (value) { return this.indexOf(value) >= 0; });
+            define('toArray', function () { return Array.prototype.slice.call(this); });
+            define('iterator', function () {
+              var items = this, cursor = 0;
+              return {
+                hasNext: function () { return cursor < items.length; },
+                next: function () { return items[cursor++]; }
+              };
+            });
+            return array;
+          }
+          function ArrayList(initial) {
+            return attachListMethods(Array.isArray(initial) ? initial.slice() : []);
+          }
+          function attachMapMethods(object) {
+            function define(name, value) {
+              Object.defineProperty(object, name, { value: value, configurable: true, writable: true });
+            }
+            define('put', function (key, value) {
+              var name = NativeString(key), previous = Object.prototype.hasOwnProperty.call(this, name) ? this[name] : null;
+              this[name] = value;
+              return previous;
+            });
+            define('get', function (key) {
+              var name = NativeString(key);
+              return Object.prototype.hasOwnProperty.call(this, name) ? this[name] : null;
+            });
+            define('getOrDefault', function (key, fallback) {
+              var name = NativeString(key);
+              return Object.prototype.hasOwnProperty.call(this, name) ? this[name] : fallback;
+            });
+            define('containsKey', function (key) { return Object.prototype.hasOwnProperty.call(this, NativeString(key)); });
+            define('remove', function (key) {
+              var name = NativeString(key), previous = this[name];
+              delete this[name];
+              return previous;
+            });
+            define('size', function () { return Object.keys(this).length; });
+            define('isEmpty', function () { return Object.keys(this).length === 0; });
+            define('clear', function () {
+              var self = this;
+              Object.keys(self).forEach(function (name) { delete self[name]; });
+            });
+            define('keySet', function () { return Object.keys(this); });
+            define('values', function () {
+              var self = this;
+              return Object.keys(self).map(function (name) { return self[name]; });
+            });
+            define('entrySet', function () {
+              var self = this;
+              return Object.keys(self).map(function (name) {
+                return {
+                  key: name, value: self[name],
+                  getKey: function () { return name; },
+                  getValue: function () { return self[name]; }
+                };
+              });
+            });
+            return object;
+          }
+          function HashMap(initial) {
+            return attachMapMethods(initial && typeof initial === 'object' && !Array.isArray(initial) ? initial : {});
+          }
+          function LinkedHashMap(initial) { return HashMap(initial); }
+          function StringBuilder(initial) {
+            if (!(this instanceof StringBuilder)) return new StringBuilder(initial);
+            var buffer = initial == null ? '' : NativeString(initial);
+            var self = this;
+            function text(value) { return value == null ? 'null' : NativeString(value); }
+            self.append = function (value) { buffer += text(value); return self; };
+            self.appendCodePoint = function (code) { buffer += NativeString.fromCodePoint(code); return self; };
+            self.toString = function () { return buffer; };
+            self.length = function () { return buffer.length; };
+            self.reverse = function () {
+              buffer = buffer.split('').reverse().join('');
+              return self;
+            };
+            self.charAt = function (index) { return buffer.charAt(index); };
+            self.indexOf = function (value) { return buffer.indexOf(NativeString(value)); };
+            self.substring = function (start, end) {
+              return end == null ? buffer.substring(start) : buffer.substring(start, end);
+            };
+            self.insert = function (index, value) {
+              var at = Math.max(0, Math.min(index, buffer.length));
+              buffer = buffer.slice(0, at) + text(value) + buffer.slice(at);
+              return self;
+            };
+            self.delete = function (start, end) {
+              buffer = buffer.slice(0, start) + buffer.slice(end);
+              return self;
+            };
+            self.setLength = function (length) { buffer = buffer.slice(0, Math.max(0, length)); };
+            self.clear = function () { buffer = ''; return self; };
+            return self;
+          }
+          function ByteArrayOutputStream() {
+            if (!(this instanceof ByteArrayOutputStream)) return new ByteArrayOutputStream();
+            var buffer = [];
+            var self = this;
+            self.write = function (value, offset, length) {
+              if (Array.isArray(value)) {
+                var start = offset == null ? 0 : offset;
+                var count = length == null ? value.length - start : length;
+                for (var i = 0; i < count; i++) buffer.push(value[start + i]);
+              } else if (typeof value === 'string') {
+                var encoded = encodeString(value, 'UTF-8');
+                for (var j = 0; j < encoded.length; j++) buffer.push(encoded[j]);
+              } else {
+                var byte = value & 0xff;
+                buffer.push(byte > 127 ? byte - 256 : byte);
+              }
+            };
+            self.writeBytes = self.write;
+            self.toByteArray = function () { return buffer.slice(); };
+            self.toString = function (charset) { return decodeBytes(buffer, charset); };
+            self.size = function () { return buffer.length; };
+            self.reset = function () { buffer.length = 0; };
+            self.close = function () {};
+            return self;
+          }
+          function ByteArrayInputStream(bytes) {
+            if (!(this instanceof ByteArrayInputStream)) return new ByteArrayInputStream(bytes);
+            var data = checkedBytes(bytes).slice(), position = 0;
+            var self = this;
+            self.read = function (target, offset, length) {
+              if (!Array.isArray(target)) return position < data.length ? (data[position++] & 0xff) : -1;
+              var start = offset == null ? 0 : offset;
+              var count = length == null ? target.length - start : length;
+              if (position >= data.length) return -1;
+              var available = Math.min(count, data.length - position);
+              for (var i = 0; i < available; i++) target[start + i] = data[position++];
+              return available;
+            };
+            self.available = function () { return data.length - position; };
+            self.skip = function (count) {
+              var next = Math.min(data.length, position + Math.max(0, count));
+              var skipped = next - position;
+              position = next;
+              return skipped;
+            };
+            self.close = function () {};
+            self.toString = function (charset) { return decodeBytes(data.slice(position), charset); };
+            return self;
+          }
+          function MessageDigest(algorithm) { this.algorithm = algorithm; this.chunks = []; }
+          MessageDigest.getInstance = function (algorithm) {
+            var name = NativeString(algorithm).toUpperCase().replace(/[^A-Z0-9]/g, '');
+            if (['MD5', 'SHA1', 'SHA256', 'SHA384', 'SHA512'].indexOf(name) < 0) {
+              throw new Error('Unsupported MessageDigest algorithm: ' + algorithm);
+            }
+            var digest = new MessageDigest(name);
+            digest.update = function (bytes) {
+              digest.chunks = digest.chunks.concat(checkedBytes(bytes));
+              return digest;
+            };
+            digest.digest = function (bytes) {
+              var all = digest.chunks;
+              if (bytes !== undefined && bytes !== null) {
+                all = all.concat(typeof bytes === 'string' ? __legadoUTF8Bytes(bytes) : checkedBytes(bytes));
+              }
+              digest.chunks = [];
+              return __legadoDigest(digest.algorithm, all);
+            };
+            digest.reset = function () { digest.chunks = []; };
+            return digest;
+          };
+          function SecureRandom() {
+            if (!(this instanceof SecureRandom)) return new SecureRandom();
+            var self = this;
+            self.nextBytes = function (target) {
+              var random = __legadoRandomBytes(target.length);
+              for (var i = 0; i < target.length; i++) target[i] = random[i];
+            };
+            self.nextInt = function (bound) {
+              if (bound == null) return Math.floor(Math.random() * 2147483647);
+              return Math.floor(Math.random() * Math.max(1, Number(bound)));
+            };
+            self.generateSeed = function (count) { return __legadoRandomBytes(Math.max(0, count | 0)); };
+            return self;
+          }
+          var ByteBuffer = javaClass('ByteBuffer', {
+            allocate: function (capacity) {
+              var data = [];
+              var size = Math.max(0, Number(capacity) | 0);
+              for (var i = 0; i < size; i++) data.push(0);
+              return ByteBuffer.wrap(data);
+            },
+            wrap: function (bytes) {
+              var data = checkedBytes(bytes).slice(), position = 0, limit = data.length;
+              return {
+                array: function () { return data; },
+                put: function (value) {
+                  if (Array.isArray(value)) {
+                    for (var i = 0; i < value.length; i++) data[position++] = value[i];
+                    return this;
+                  }
+                  if (typeof value === 'string') {
+                    var encoded = __legadoUTF8Bytes(value);
+                    for (var j = 0; j < encoded.length; j++) data[position++] = encoded[j];
+                    return this;
+                  }
+                  var byte = value & 0xff;
+                  data[position++] = byte > 127 ? byte - 256 : byte;
+                  return this;
+                },
+                get: function () { return data[position++]; },
+                position: function (value) {
+                  if (value == null) return position;
+                  position = Math.max(0, Math.min(limit, value | 0));
+                  return this;
+                },
+                limit: function (value) {
+                  if (value == null) return limit;
+                  limit = Math.max(0, Math.min(data.length, value | 0));
+                  return this;
+                },
+                remaining: function () { return limit - position; },
+                flip: function () { limit = position; position = 0; return this; },
+                clear: function () { position = 0; limit = data.length; return this; }
+              };
+            }
+          });
+          var UUID = javaClass('UUID', {
+            randomUUID: function () {
+              return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (mark) {
+                var random = Math.floor(Math.random() * 16);
+                var value = mark === 'x' ? random : ((random & 3) | 8);
+                return value.toString(16);
+              });
+            },
+            fromString: function (value) { return NativeString(value); }
+          });
+          var Integer = javaClass('Integer', {
+            MAX_VALUE: 2147483647,
+            MIN_VALUE: -2147483648,
+            parseInt: function (value, radix) {
+              var parsed = parseInt(NativeString(value), radix == null ? 10 : radix);
+              return isNaN(parsed) ? 0 : parsed | 0;
+            },
+            toString: function (value, radix) {
+              var number = typeof value === 'number' ? value : parseInt(NativeString(value), 10);
+              if (isNaN(number)) return 'NaN';
+              return radix == null || radix === 10 ? NativeString(number) : number.toString(radix);
+            },
+            toHexString: function (value) { return (value >>> 0).toString(16); },
+            valueOf: function (value) { return parseInt(NativeString(value), 10) | 0; }
+          });
+          var System = javaClass('System', {
+            currentTimeMillis: function () { return Date.now(); },
+            nanoTime: function () { return Date.now() * 1000000; },
+            arraycopy: function (source, sourceIndex, target, targetIndex, length) {
+              var copied = [];
+              for (var i = 0; i < length; i++) copied.push(source[sourceIndex + i]);
+              for (var j = 0; j < length; j++) target[targetIndex + j] = copied[j];
+            },
+            getProperty: function (name) { return NativeString(name) === 'line.separator' ? '\n' : ''; },
+            getenv: function () { return null; },
+            gc: function () {},
+            out: { println: function (value) { if (typeof java.log === 'function') java.log(value == null ? 'null' : value); } }
+          });
+          var Charset = javaClass('Charset', {
+            forName: function (name) {
+              var normalized = normalizeCharset(NativeString(name));
+              return { name: function () { return normalized; }, toString: function () { return normalized; } };
+            },
+            defaultCharset: function () {
+              return { name: function () { return 'UTF-8'; }, toString: function () { return 'UTF-8'; } };
+            },
+            isSupported: function (name) {
+              try { normalizeCharset(NativeString(name)); return true; } catch (error) { return false; }
+            }
+          });
+          var StandardCharsets = Object.freeze({
+            UTF_8: Charset.forName('UTF-8'),
+            ISO_8859_1: Charset.forName('ISO-8859-1'),
+            US_ASCII: Charset.forName('US-ASCII')
+          });
+          var URLDecoder = javaClass('URLDecoder', {
+            decode: function (value, charset) {
+              var text = NativeString(value).replace(/\+/g, '%20');
+              try {
+                return decodeURIComponent(text);
+              } catch (error) {
+                return text.replace(/%([0-9a-fA-F]{2})/g, function (_, hex) {
+                  return NativeString.fromCharCode(parseInt(hex, 16));
+                });
+              }
+            }
+          });
           const Jsoup = javaClass('Jsoup', {parse: java.__parseDocument});
           delete java.__parseDocument;
           global.org = Object.freeze({jsoup: Object.freeze({Jsoup: Jsoup})});
@@ -2402,7 +2771,30 @@ public struct JavaScriptRuleEvaluator: Sendable {
               crypto: { Mac: Mac, Cipher: Cipher, spec: { SecretKeySpec: SecretKeySpec, IvParameterSpec: IvParameterSpec } },
               xml: { bind: { DatatypeConverter: DatatypeConverter } }
             },
-            java: { net: { URLEncoder: URLEncoder }, lang: { String: JavaString, Thread: javaClass('Thread', { sleep: __legadoSleep }) }, util: { Base64: Base64, Arrays: Arrays } },
+            java: {
+              net: { URLEncoder: URLEncoder, URLDecoder: URLDecoder },
+              lang: {
+                String: JavaString,
+                Thread: javaClass('Thread', { sleep: __legadoSleep }),
+                StringBuilder: javaClass('StringBuilder', StringBuilder),
+                Integer: Integer,
+                System: System
+              },
+              util: {
+                Base64: Base64,
+                Arrays: Arrays,
+                ArrayList: javaClass('ArrayList', ArrayList),
+                HashMap: javaClass('HashMap', HashMap),
+                LinkedHashMap: javaClass('LinkedHashMap', LinkedHashMap),
+                UUID: UUID
+              },
+              security: { MessageDigest: javaClass('MessageDigest', MessageDigest), SecureRandom: javaClass('SecureRandom', SecureRandom) },
+              io: {
+                ByteArrayInputStream: javaClass('ByteArrayInputStream', ByteArrayInputStream),
+                ByteArrayOutputStream: javaClass('ByteArrayOutputStream', ByteArrayOutputStream)
+              },
+              nio: { ByteBuffer: ByteBuffer, charset: { Charset: Charset, StandardCharsets: StandardCharsets } }
+            },
             android: { util: { Base64: Base64 } }
           };
           Object.freeze(packages.javax.crypto.spec);
@@ -2413,14 +2805,28 @@ public struct JavaScriptRuleEvaluator: Sendable {
           Object.freeze(packages.java.net);
           Object.freeze(packages.java.lang);
           Object.freeze(packages.java.util);
+          Object.freeze(packages.java.security);
+          Object.freeze(packages.java.io);
+          Object.freeze(packages.java.nio.charset);
+          Object.freeze(packages.java.nio);
           Object.freeze(packages.java);
           Object.freeze(packages.android.util);
           Object.freeze(packages.android);
           global.Packages = Object.freeze(packages);
+          // Rhino 里 java 既是工具桥也是包根（new java.util.HashMap()），这里补上映射保持兼容。
+          if (typeof java !== 'undefined' && java) {
+            java.lang = packages.java.lang;
+            java.util = packages.java.util;
+            java.security = packages.java.security;
+            java.io = packages.java.io;
+            java.net = packages.java.net;
+            java.nio = packages.java.nio;
+          }
           global.JavaImporter = Object.freeze(function () {
             var imported = Object.create(null);
             var allowedPackages = [packages.java.lang, packages.java.net, packages.java.util,
-              packages.javax.crypto, packages.javax.crypto.spec, packages.javax.xml.bind, packages.android.util, packages.org.jsoup];
+              packages.javax.crypto, packages.javax.crypto.spec, packages.javax.xml.bind,
+              packages.android.util, packages.org.jsoup];
             function addClass(value) {
               if (!value || typeof value.__javaSimpleName !== 'string') throw new TypeError('Unsupported Java class import');
               if (!Object.prototype.hasOwnProperty.call(imported, value.__javaSimpleName)) {

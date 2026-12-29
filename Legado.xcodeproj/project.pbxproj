@@ -6,6 +6,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AE1100000000000000000006 /* ModuleCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000006 /* ModuleCoordinator.swift */; };
+		AE1100000000000000000001 /* VideoSourceResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000001 /* VideoSourceResolver.swift */; };
+		AE1100000000000000000002 /* ReaderVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000002 /* ReaderVideoView.swift */; };
+		AE1100000000000000000003 /* AppModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000003 /* AppModule.swift */; };
+		AE1100000000000000000004 /* WebModuleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000004 /* WebModuleViews.swift */; };
+		AE1100000000000000000005 /* ModuleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1200000000000000000005 /* ModuleViews.swift */; };
 		DA1000000000000000000002 /* AppearanceContrastTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2000000000000000000002; };
 		DA1000000000000000000001 /* DarkModeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA2000000000000000000001; };
 		B10000000000000000000050 = {isa = PBXBuildFile; fileRef = B20000000000000000000050; };
@@ -212,6 +218,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		AE1200000000000000000006 /* ModuleCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleCoordinator.swift; sourceTree = "<group>"; };
+		AE1200000000000000000001 /* VideoSourceResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSourceResolver.swift; sourceTree = "<group>"; };
+		AE1200000000000000000002 /* ReaderVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderVideoView.swift; sourceTree = "<group>"; };
+		AE1200000000000000000003 /* AppModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModule.swift; sourceTree = "<group>"; };
+		AE1200000000000000000004 /* WebModuleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebModuleViews.swift; sourceTree = "<group>"; };
+		AE1200000000000000000005 /* ModuleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleViews.swift; sourceTree = "<group>"; };
 		DA2000000000000000000002 /* AppearanceContrastTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderTests/AppearanceContrastTests.swift; sourceTree = SOURCE_ROOT; };
 		DA2000000000000000000001 /* DarkModeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderUITests/DarkModeUITests.swift; sourceTree = SOURCE_ROOT; };
 		B20000000000000000000050 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderUITests/ReaderScrollGestureTests.swift; sourceTree = SOURCE_ROOT; };
@@ -478,6 +490,7 @@
 				A30000000000000000000004 /* Books Feature */,
 				A30000000000000000000005 /* Reader Feature */,
 				A30000000000000000000006 /* Explore Feature */,
+				AE3000000000000000000001 /* Modules Feature */,
 				A30000000000000000000007 /* Rules Feature */,
 				A30000000000000000000008 /* Activity Feature */,
 				A30000000000000000000009 /* RSS Feature */,
@@ -541,6 +554,7 @@
 				AF5000000000000000000003 /* ListeningSessionManager.swift */,
 				AD1200000000000000000001 /* ReaderAudioController.swift */,
 				AD1200000000000000000002 /* ReaderAudioView.swift */,
+				AE1200000000000000000002 /* ReaderVideoView.swift */,
 				D92000000000000000000003 /* ReaderSpeechRecovery.swift */,
 				D92000000000000000000002 /* ReaderCastSettings.swift */,
 				D92000000000000000000005 /* OnDeviceSpeaker.swift */,
@@ -699,6 +713,17 @@
 			path = Networking;
 			sourceTree = "<group>";
 		};
+		AE3000000000000000000001 /* Modules Feature */ = {
+			isa = PBXGroup;
+			children = (
+				AE1200000000000000000003 /* AppModule.swift */,
+				AE1200000000000000000004 /* WebModuleViews.swift */,
+				AE1200000000000000000005 /* ModuleViews.swift */,
+				AE1200000000000000000006 /* ModuleCoordinator.swift */,
+			);
+			path = Features/Modules;
+			sourceTree = "<group>";
+		};
 		C30000000000000000000007 /* Search */ = {
 			isa = PBXGroup;
 			children = (
@@ -712,6 +737,7 @@
 			isa = PBXGroup;
 			children = (
 				C20000000000000000000012 /* NetworkBookService.swift */,
+				AE1200000000000000000001 /* VideoSourceResolver.swift */,
 				AD1200000000000000000003 /* AudioBookModels.swift */,
 				C20000000000000000000019 /* ContentSanitizer.swift */,
 				D92000000000000000000006 /* ChineseScriptConverter.swift */,
@@ -1045,6 +1071,11 @@
 				AF4000000000000000000003 /* ListeningSessionManager.swift in Sources */,
 				AD1100000000000000000001 /* ReaderAudioController.swift in Sources */,
 				AD1100000000000000000002 /* ReaderAudioView.swift in Sources */,
+				AE1100000000000000000002 /* ReaderVideoView.swift in Sources */,
+				AE1100000000000000000003 /* AppModule.swift in Sources */,
+				AE1100000000000000000004 /* WebModuleViews.swift in Sources */,
+				AE1100000000000000000005 /* ModuleViews.swift in Sources */,
+				AE1100000000000000000006 /* ModuleCoordinator.swift in Sources */,
 				D91000000000000000000003 /* ReaderSpeechRecovery.swift in Sources */,
 				D91000000000000000000002 /* ReaderCastSettings.swift in Sources */,
 				D91000000000000000000005 /* OnDeviceSpeaker.swift in Sources */,
@@ -1129,6 +1160,7 @@
 				3B38181D6EC19083A88CEEB4 /* LibraryPassageSearch.swift in Sources */,
 				C10000000000000000000011 /* HTMLRuleEvaluator.swift in Sources */,
 				C10000000000000000000012 /* NetworkBookService.swift in Sources */,
+				AE1100000000000000000001 /* VideoSourceResolver.swift in Sources */,
 				AD1100000000000000000003 /* AudioBookModels.swift in Sources */,
 				C10000000000000000000013 /* BookRepository.swift in Sources */,
 				C10000000000000000000014 /* JavaScriptRuleEvaluator.swift in Sources */,

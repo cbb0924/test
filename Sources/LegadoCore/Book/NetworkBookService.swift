@@ -591,10 +591,16 @@ public struct NetworkBookService: Sendable {
             return .init(content: chapter.tag ?? "")
         }
         let isAudio = source.bookSourceType == 1
+        let isVideo = source.bookSourceType == 4
         guard let rules = source.ruleContent,
               let contentRule = nonempty(rules.content) else {
             if isAudio {
                 return .init(title: chapter.title, content: chapter.url, lyric: chapter.audioLyric)
+            }
+            if isVideo {
+                // A video source without a content rule treats each chapter URL as
+                // the playable address directly (Android's single-link path).
+                return .init(title: chapter.title, content: chapter.url)
             }
             return .init(diagnostics: [diagnostic(
                 code: "content.configuration",
@@ -650,7 +656,7 @@ public struct NetworkBookService: Sendable {
                 execution.variables = content.variables
                 contentVariables = execution.variables
                 var pageContent = content.strings.filter { !$0.isEmpty }.joined(separator: "\n")
-                if !isAudio {
+                if !isAudio && !isVideo {
                     pageContent = ChapterImageParser().normalize(pageContent, baseURL: response.finalURL,
                         allowBareURLs: source.bookSourceType == 2 || rules.imageStyle?.uppercased() == "FULL")
                 }
@@ -715,7 +721,11 @@ public struct NetworkBookService: Sendable {
         }
         if isAudio { content = AudioBookSourceResolver.extractAudioMarkup(content) }
         if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !chapter.isVolume {
-            diagnostics.append(diagnostic(code: "content.empty", message: "正文规则未解析到内容", rule: contentRule))
+            diagnostics.append(diagnostic(
+                code: isVideo ? "video.empty" : "content.empty",
+                message: isVideo ? "视频规则未解析到播放地址" : "正文规则未解析到内容",
+                rule: contentRule
+            ))
         }
         return .init(
             title: title,

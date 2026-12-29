@@ -2,6 +2,26 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-29（多模块 / 视频播放 / 书源审计与依赖兼容层）
+
+- **类型**：功能 / 规则引擎 / 书源数据
+- **改动摘要**：
+  1. 视频/直播书源可正常解析播放：新增 `VideoSourceResolver`，识别直链、`{url,headers}` JSON、首行 URL + 头部、`<js>` 规则结果；规则引擎 `java` 桥新增 `htmlFormat`；新增 `ReaderVideoView`（`VideoPlayer` + `AVURLAssetHTTPHeaderFieldsKey` 头部注入、选集、自动下一集、后台暂停、毫秒级进度持久化），`ReaderViewModel.isVideoBook`，「开始播放 / 继续播放」入口。
+  2. 规则引擎内置 JDK-lite 兼容层：`JavaString`（字符集编解码）、`ArrayList / HashMap / LinkedHashMap / StringBuilder`、`ByteArrayInputStream / ByteArrayOutputStream`、`MessageDigest`（MD5/SHA-1/256/384/512）、`SecureRandom`、`ByteBuffer`、`UUID`、`Integer`、`System`、`URLDecoder`、`Arrays.copyOf/copyOfRange`，并挂载 `java.lang/util/security/io/net/nio` 命名空间；原生 block 新增 `__legadoDigest / __legadoRandomBytes`。`JavaImporter` 白名单保持不变（`java.io.File` 等仍不可导入）。
+  3. 书源审计脚本 `scripts/audit_book_sources.py` 改造：`UNSUPPORTED` 收紧为真正不支持的接口（文件读写、验证码、非对称加密、Nashorn Java.type、java.io 文件流、zip 流、BigInteger、java.security 非对称/签名、Windows/进程/反射、Android 专属、org.json、第三方包、java.net 网络类）；修复 `{{ }}` 模板与 `##正则##替换` 导致的 JS 语法误报；JSON 转义字符串解析；新增自动修复（零宽字符清理、解构箭头函数补括号），仅复检通过才保留。
+  4. 书架/发现 UI：书架右上角按钮改为操作面板；发现页书源长按操作组（置顶/编辑/登录/搜索/刷新/删除）；移除「从喜欢的书源开始」卡片；发现搜索改为搜索书源；类型徽标支持听书/漫画/文件/视频。
+  5. 多模块：我的 → 切换模块（阅读 App / 网络模块 / 拓展 App）；`AppModule`、`WebModuleStore`、`ModuleCoordinator`、`ModuleViews`、`WebModuleViews`（WKWebView 浏览器：前进/后退/刷新/进度/标题），切换时 `ListeningSessionManager.shared.stopSession()` 停听书并销毁旧视图树，模块数据按模块前缀隔离。
+  6. 阅读器：漫画/视频隐藏底部配置栏；小说底部改为**当前章节进度**可拖动进度条（`ReaderChapterProgressSlider`），左右为上一章/下一章。
+  7. 书源清理结果（`bookSource_202612271322.json` 689 条）：保留 **537** 条（可用 533 + 自动修复 4），剔除无法访问 74、重复 69、脚本不兼容 4、视频能力不支持 3、规则缺失 2；详见 `docs/book-source-audit.md`。
+- **关键文件**：
+  - `Sources/LegadoCore/RuleEngine/JavaScriptRuleEvaluator.swift`、`Sources/LegadoCore/Book/VideoSourceResolver.swift`、`Sources/LegadoCore/Book/NetworkBookService.swift`
+  - `App/Features/Reader/ReaderVideoView.swift`、`ReaderView.swift`、`ReaderSupport.swift`、`ReaderViewModel.swift`、`App/Features/Books/BookDetailView.swift`
+  - `App/Features/Modules/*`、`App/RootTabView.swift`、`App/Features/Explore/ExploreView.swift`
+  - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
+  - `scripts/audit_book_sources.py`、`docs/book-source-audit.md`、`Legado.xcodeproj/project.pbxproj`、`Package.swift`
+- **验证**：`python -m py_compile scripts/audit_book_sources.py`、`scripts/tests` 8 项单测通过、书源 JSON 与 plist 校验通过、尾随空格与 `git diff --check` 干净；规则引擎 JDK-lite polyfill 经 Node 模拟 harness 验证（MD5/字节编解码/集合/流全部断言通过）。
+- **构建记录**：待 `Build IPA` 完成后补充。
+
 ## 2026-12-29
 
 - **类型**：规则 / 工程

@@ -4,6 +4,10 @@ struct ExploreView: View {
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var presentedExploreSource: BookSource?
+    @State private var editingSource: BookSource?
+    @State private var loginSource: BookSource?
+    @State private var searchSource: BookSource?
+    @State private var pendingDeletion: SourceCatalogIndex.Entry?
 
     private var exploreEntries: [SourceCatalogIndex.Entry] {
         sourceLibrary.catalogIndex.exploreEntries
@@ -15,9 +19,8 @@ struct ExploreView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 VStack(spacing: 0) {
-                    introduction(isEmpty: entries.isEmpty)
                     sectionHeading(count: entries.count)
-                        .padding(.top, 24)
+                        .padding(.top, 4)
                         .padding(.bottom, entries.isEmpty ? 0 : 10)
                     if entries.isEmpty {
                         emptyState
@@ -30,11 +33,12 @@ struct ExploreView: View {
                                     ExploreSourceRow(entry: entry, position: index)
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu { sourceMenu(for: entry) }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, entries.isEmpty ? 24 : 20)
+                .padding(.horizontal, 20)
                 .padding(.bottom, 28)
             }
             .frame(maxWidth: 620)
@@ -61,7 +65,98 @@ struct ExploreView: View {
                 ExploreSourceView(source: source)
             }
         }
+        .readingNavigationDestination(isPresented: Binding(
+            get: { searchSource != nil },
+            set: { if !$0 { searchSource = nil } }
+        )) {
+            if let source = searchSource {
+                SearchView(fixedSource: source)
+            }
+        }
+        .sheet(item: $editingSource) { source in
+            ReadingNavigationStack {
+                SourceEditorView(source: source) { saved in
+                    Task { _ = await sourceLibrary.saveSource(saved, replacing: source.id) }
+                }
+            }
+            .environmentObject(sourceLibrary)
+        }
+        .sheet(item: $loginSource) { source in
+            ReadingNavigationStack {
+                SourceLoginView(source: source)
+            }
+            .environmentObject(sourceLibrary)
+        }
+        .confirmationDialog(
+            "删除书源《\(pendingDeletion?.name ?? "")》？",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { entry in
+            Button("删除书源", role: .destructive) {
+                pendingDeletion = nil
+                Task { await sourceLibrary.remove(sourceIDs: [entry.id]) }
+            }
+            Button("取消", role: .cancel) { pendingDeletion = nil }
+        } message: { _ in
+            Text("删除后该书的发现入口与搜索规则会一并移除，且无法恢复。")
+        }
         .navigationBarHidden(true)
+    }
+
+    /// Long-press actions mirroring Android's explore source popup menu.
+    @ViewBuilder
+    private func sourceMenu(for entry: SourceCatalogIndex.Entry) -> some View {
+        Button {
+            Task { await sourceLibrary.pinToTop(sourceID: entry.id) }
+        } label: {
+            Label("置顶", systemImage: "arrow.up.to.line")
+        }
+        .accessibilityIdentifier("explore.action.pin")
+        Button {
+            editingSource = sourceLibrary.source(id: entry.id)
+        } label: {
+            Label("编辑", systemImage: "square.and.pencil")
+        }
+        .accessibilityIdentifier("explore.action.edit")
+        if let source = sourceLibrary.source(id: entry.id), source.offersLogin {
+            Button {
+                loginSource = source
+            } label: {
+                Label("登录", systemImage: "person.crop.circle")
+            }
+            .accessibilityIdentifier("explore.action.login")
+        }
+        Button {
+            searchSource = sourceLibrary.source(id: entry.id)
+        } label: {
+            Label("搜索", systemImage: "magnifyingglass")
+        }
+        .accessibilityIdentifier("explore.action.search")
+        Button {
+            Task { await refreshExploreSource(entry) }
+        } label: {
+            Label("刷新", systemImage: "arrow.clockwise")
+        }
+        .accessibilityIdentifier("explore.action.refresh")
+        Divider()
+        Button(role: .destructive) {
+            pendingDeletion = entry
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+        .accessibilityIdentifier("explore.action.delete")
+    }
+
+    private func refreshExploreSource(_ entry: SourceCatalogIndex.Entry) async {
+        // Android clears the cached explore kinds so the next entry re-reads them.
+        if let source = sourceLibrary.source(id: entry.id) {
+            BookSourceRuntimeStore.shared.put(sourceID: source.id, key: "exploreInfoMap", value: "")
+        }
+        sourceLibrary.notice = .init(kind: .success, title: "已刷新书源", detail: "已清除《\(entry.name)》的发现缓存，重新进入即可加载最新分类。")
     }
 
     private var header: some View {
@@ -71,7 +166,7 @@ struct ExploreView: View {
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                NavigationLink { SearchView() } label: {
+                NavigationLink { ExploreSourceSearchView() } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 22, weight: .regular))
                         .frame(width: 44, height: 44)
@@ -82,7 +177,7 @@ struct ExploreView: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("搜索")
+                .accessibilityLabel("搜索书源")
                 .accessibilityIdentifier("explore.search")
             }
             Text("下一本好书，在这里遇见")
@@ -91,63 +186,7 @@ struct ExploreView: View {
         }
         .padding(.horizontal, 26)
         .padding(.top, 18)
-        .padding(.bottom, 26)
-    }
-
-    private func introduction(isEmpty: Bool) -> some View {
-        NavigationLink { SourceManagementView() } label: {
-            HStack(spacing: 11) {
-                Image(systemName: "safari")
-                    .font(.system(size: 27, weight: .light))
-                    .frame(width: 46, height: 46)
-                    .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                    .shadow(color: .black.opacity(0.07), radius: 8, y: 5)
-                    .accessibilityHidden(true)
-                Rectangle()
-                    .fill(ReadingTheme.ink.opacity(0.28))
-                    .frame(width: 0.5, height: 36)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("从喜欢的书源开始")
-                        .font(.headline)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text("浏览分类与榜单，发现更多故事")
-                        .font(.caption)
-                        .foregroundStyle(ReadingTheme.ink.opacity(0.55))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 28, height: 28)
-                    .background(ReadingTheme.surface.opacity(isEmpty ? 0 : 0.9), in: Circle())
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, isEmpty ? 20 : 23)
-            .background(alignment: .trailing) {
-                Image("ExploreBookStack")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 112, height: 86)
-                    .opacity(colorScheme == .dark ? 0.16 : 0.55)
-                    .padding(.trailing, 10)
-                    .accessibilityHidden(true)
-            }
-            .background {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [ReadingTheme.groupedCanvas.opacity(0.8), ReadingTheme.groupedCanvas],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ))
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("添加与管理书源")
-        .accessibilityIdentifier("explore.manageSources")
+        .padding(.bottom, 18)
     }
 
     private func sectionHeading(count: Int) -> some View {
@@ -159,7 +198,7 @@ struct ExploreView: View {
                     .frame(width: 4, height: 18)
                     .accessibilityHidden(true)
             }
-            Text("分类与榜单")
+            Text("书源发现")
                 .font(.title3.bold())
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -277,6 +316,10 @@ private struct ExploreSourceIcon: View {
         Group {
             if bookSourceType == 1 {
                 Image(systemName: "headphones")
+            } else if bookSourceType == 4 {
+                Image(systemName: "play.rectangle")
+            } else if bookSourceType == 2 {
+                Image(systemName: "photo.on.rectangle.angled")
             } else {
                 switch position % 7 {
                 case 0: Image(systemName: "cloud")
@@ -466,12 +509,12 @@ private struct ExploreSourceView: View {
                 menuSection(section)
             }
         case .idle, .loading:
-            ProgressView("正在加载小说…")
+            ProgressView("正在加载…")
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 80)
         case .empty:
             ReadingUnavailableView(
-                "暂无小说",
+                "暂无内容",
                 systemImage: "books.vertical",
                 description: Text("当前书源或分类暂时没有内容，可以点按刷新按钮重试。")
             )
@@ -662,6 +705,193 @@ private struct ExploreTextInput: View {
             await model.submitText(for: kind, value: value)
             draft = nil
         }
+    }
+}
+
+/// Searches the book source catalog (not books). Mirrors Android's explore
+/// source search: find a source, then either open its discover page or search
+/// books inside that source.
+private struct ExploreSourceSearchView: View {
+    @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @State private var query = ""
+    @State private var presentedSource: BookSource?
+    @State private var bookSearchSource: BookSource?
+    @FocusState private var searchFocused: Bool
+
+    private var results: [SourceCatalogIndex.Entry] {
+        let all = sourceLibrary.catalogIndex.entries
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            // Default order: explorable sources first, then the rest.
+            return all.sorted { lhs, rhs in
+                let l = lhs.enabledExplore && lhs.hasExploreURL
+                let r = rhs.enabledExplore && rhs.hasExploreURL
+                if l != r { return l && !r }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        }
+        return all.filter { entry in
+            entry.name.localizedCaseInsensitiveContains(trimmed)
+                || entry.url.localizedCaseInsensitiveContains(trimmed)
+                || entry.groups.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+        }
+    }
+
+    var body: some View {
+        let entries = results
+        VStack(spacing: 0) {
+            searchField
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+            if entries.isEmpty {
+                ReadingUnavailableView(
+                    "没有匹配的书源",
+                    systemImage: "magnifyingglass",
+                    description: Text("试试书名源名称、域名或分组关键词。")
+                )
+                .padding(.top, 40)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            Button { open(entry) } label: {
+                                SearchSourceRow(entry: entry, position: index)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+                }
+                .readingScrollDismissesKeyboard()
+            }
+        }
+        .background(ReadingTheme.canvas.ignoresSafeArea())
+        .navigationTitle("搜索书源")
+        .navigationBarTitleDisplayMode(.inline)
+        .readingNavigationDestination(isPresented: Binding(
+            get: { presentedSource != nil },
+            set: { if !$0 { presentedSource = nil } }
+        )) {
+            if let source = presentedSource { ExploreSourceView(source: source) }
+        }
+        .readingNavigationDestination(isPresented: Binding(
+            get: { bookSearchSource != nil },
+            set: { if !$0 { bookSearchSource = nil } }
+        )) {
+            if let source = bookSearchSource { SearchView(fixedSource: source) }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("搜索书源名称、域名或分组", text: $query)
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 42)
+        .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ReadingTheme.separator, lineWidth: 0.5)
+        }
+        .accessibilityIdentifier("explore.sourceSearchField")
+    }
+
+    private func open(_ entry: SourceCatalogIndex.Entry) {
+        guard let source = sourceLibrary.source(id: entry.id) else { return }
+        searchFocused = false
+        if source.enabledExplore, source.exploreUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            presentedSource = source
+        } else {
+            bookSearchSource = source
+        }
+    }
+}
+
+private struct SearchSourceRow: View {
+    let entry: SourceCatalogIndex.Entry
+    let position: Int
+
+    private var typeLabel: String {
+        switch entry.bookSourceType {
+        case 1: "听书"
+        case 2: "漫画"
+        case 3: "文件"
+        case 4: "视频"
+        default: "文本"
+        }
+    }
+    private var canExplore: Bool { entry.enabledExplore && entry.hasExploreURL }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ExploreSourceIcon(bookSourceType: entry.bookSourceType, position: position)
+                .frame(width: 24, height: 24)
+                .frame(width: 40, height: 40)
+                .background {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(ReadingTheme.groupedCanvas.opacity(0.8))
+                }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(typeLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ReadingTheme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(ReadingTheme.accentSoft, in: Capsule())
+                    if canExplore {
+                        Text("可发现")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(ReadingTheme.groupedCanvas, in: Capsule())
+                    }
+                    Text(entry.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(ReadingTheme.ink.opacity(0.55))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: canExplore ? "chevron.right" : "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ReadingTheme.ink.opacity(0.45))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(ReadingTheme.surface)
+                .shadow(color: .black.opacity(0.03), radius: 8, y: 4)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 16))
     }
 }
 

@@ -1,0 +1,338 @@
+# 书源体检报告
+
+- 输入文件：`bookSource_202612271322.json`（689 条）
+- 保留可用：**537** 条，输出 `bookSource_audit/cleaned.json`
+
+## 判定统计
+
+- 可用：533 条
+- 剔除-无法访问：74 条
+- 重复剔除：69 条
+- 剔除-脚本不兼容：4 条
+- 可用（已自动修复脚本）：4 条
+- 剔除-视频能力不支持：3 条
+- 剔除-规则缺失：2 条
+
+## 引擎已内置兼容的 Java 依赖（使用这些类的书源不再判为缺依赖）
+
+- java.lang.String / StringBuilder / Integer / System / Thread.sleep
+- java.util.ArrayList / HashMap / LinkedHashMap / Arrays / Base64 / UUID
+- java.security.MessageDigest（MD5/SHA-1/SHA-256/SHA-384/SHA-512）/ SecureRandom
+- java.io.ByteArrayInputStream / ByteArrayOutputStream
+- java.nio.ByteBuffer / charset.Charset / StandardCharsets（UTF-8 / ISO-8859-1 / US-ASCII）
+- java.net.URLEncoder / URLDecoder
+- javax.crypto.Cipher / Mac / SecretKeySpec / IvParameterSpec
+- android.util.Base64 / org.jsoup.Jsoup
+
+## 主要问题分布
+
+- 5 条 · unsupported_js：使用了 iOS 不支持的接口：java.util.zip 压缩流（未实现）
+- 5 条 · unsupported_js：使用了 iOS 不支持的接口：java.security 非对称/签名类（未实现）
+- 4 条 · unsupported_js：使用了 iOS 不支持的接口：java.io 文件/字符流（仅支持内存 ByteArray 流）
+- 4 条 · unsupported_js：使用了 iOS 不支持的接口：java.net 网络类（未实现，可改用 java.ajax）
+- 4 条 · no_content：缺少正文规则 content
+- 3 条 · no_toc：缺少目录规则 chapterList
+- 2 条 · video_parser_page：视频正文返回第三方解析页而非视频直链，iOS 无法播放
+- 1 条 · unreachable：域名/接口均无法访问：https://www.qingwenxs.com/ → timeout；https://www.qingwenxs.com/search/?keyword=%E6%B5%8B%E8%AF%95 → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://jmtt1.net → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.doubaomanhua.com → connect；https://www.doubaomanhua.com/search?q=%E6%B5%8B%E8%AF%95 → connect
+- 1 条 · unreachable：域名/接口均无法访问：https://m.hodei.net → timeout；https://m.hodei.net/search/result.html?searchkey=%E6%B5%8B%E8%AF%95&page=1 → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://xchina02.com/ → timeout；https://xchina02.com/search?q=%E6%B5%8B%E8%AF%95 → timeout
+- 1 条 · unreachable：域名/接口均无法访问：📖Lofter → invalid-url
+- 1 条 · unsupported_js：使用了 iOS 不支持的接口：java.math.BigInteger 大数运算（未实现）
+- 1 条 · unreachable：域名/接口均无法访问：https://www.bilixs.net → timeout；https://www.bilixs.net/book/lastupdate_0_0_0_0_0_0_0_ → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.pp3004.com/ → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.szndz.com → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.18shuku.com → connect
+- 1 条 · unreachable：域名/接口均无法访问：https://m.aofengzw.com → timeout；https://m.aofengzw.com/page/search.html → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.auwxw.com → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.esjzone.one → timeout；https://www.esjzone.one/tags/%E6%B5%8B%E8%AF%95 → timeout
+- 1 条 · unsupported_js：使用了 iOS 不支持的接口：验证码识别（需人工弹窗输入）
+- 1 条 · unreachable：域名/接口均无法访问：https://www.dbxsd.com → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.alicesw.com → connect
+- 1 条 · unreachable：域名/接口均无法访问：http://www.xiashukan.com/ → HTTP 502；http://www.xiashukan.com/s.php?keyword=%E6%B5%8B%E8%AF%95 → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.sangshixs.com → connect
+- 1 条 · unreachable：域名/接口均无法访问：https://yuzhaiwu1.xyz/##ʕ ᵔᴥᵔ ʔ喜静 → timeout
+- 1 条 · unreachable：域名/接口均无法访问：https://www.wanwx.com → timeout；https://www.wanwx.com/search → timeout
+- 1 条 · unreachable：域名/接口均无法访问：http://www.xbqgxs.net → HTTP 502
+- 1 条 · unreachable：域名/接口均无法访问：https://www.dingdian888.com → timeout；https://www.dingdian888.com/s.php → timeout
+
+## 脚本有问题但已自动修复并保留
+
+- 🏷书旗小说（知秋） · https://ocean.shuqireader.com — 修复字段：exploreUrl（零宽字符清理 / 解构箭头函数参数补括号）
+- ⚡📂星空小说 · https://api-bc.zonghengxiaoshuo.com — 修复字段：exploreUrl（零宽字符清理 / 解构箭头函数参数补括号）
+- ⚡📂点众阅读 · https://asgportal.kkyd.cn — 修复字段：exploreUrl（零宽字符清理 / 解构箭头函数参数补括号）
+- 📂⚡移动阅读 · http://m.ndlib.cn — 修复字段：ruleSearch.bookList、ruleSearch.bookUrl、ruleToc.chapterUrl（零宽字符清理 / 解构箭头函数参数补括号）
+- 📂⚡乐读小说 · http://api.book.bookld.com/ — 修复字段：exploreUrl（零宽字符清理 / 解构箭头函数参数补括号）
+- ⚡📂西瓜小说 · https://xgmf.zuanqianyi.com — 修复字段：exploreUrl（零宽字符清理 / 解构箭头函数参数补括号）
+
+## 视频/漫画/听书类书源保留情况
+
+### 听书（共 9 条，保留 8 条）
+- [可用] 🔊Hi歌曲音乐网 · https://higequ.com
+- [重复剔除] 🏷🔊番茄听书(APP) · https://fanqienovel.com##听书版
+- [可用] 🔊🔞华语中文 · https://www.cnnovel.xyz
+- [可用] 🔊哔哩哔哩听书 · https://www.bilibili.com
+- [可用] 🔊猫耳听书 · https://www.missevan.com
+- [可用] 🔊喜马拉雅 · https://www.ximalaya.com
+- [可用] 🔊恋听网吧 · https://ting55.com/
+- [可用] 🔊五丁 · http://5sing.kugou.com
+- [可用] 🔊猫耳有声 · https://www.hhlqilongzhu.cn
+
+### 漫画（共 45 条，保留 32 条）
+- [可用] 🔞绅士漫画 · https://www.wnadult.shop
+- [可用] 🔞🎨漫蛙 · http://mseeowpm1.xyz
+- [可用] 🔞🎨禁漫天堂 API · https://www.cdnhjk.net
+- [可用] 🎨得动漫 · https://www.dedongman.com.cn
+- [剔除-无法访问] 🎨豆包漫画 · https://www.doubaomanhua.com
+- [可用] 🎨🔞免耽漫画 · https://www.fuman.me
+- [可用] 🎨松子漫画 · https://songzimanhua.com
+- [剔除-无法访问] 📷🎨🔞三四娱乐 · https://www.pp3004.com/
+- [可用] 🎨🔞漫蛙 · https://manwaub.cc
+- [可用] 🔞🎨紳士漫畫 · https://wnacg.btbox.cc
+- [可用] 📷🔞学姐吧 · https://xuejieba360.com
+- [可用] 🎨韩国漫画 · https://www.manhuav.com
+- [可用] 🎨嬉皮漫画 · https://m.hipmh.com
+- [可用] 🎨再漫画 · https://manhua.zaimanhua.com
+- [剔除-无法访问] 📘🎨KL-Manga · https://klmanga.show
+- [重复剔除] 🎨酸奶漫画 · https://m.kkk.com
+- [重复剔除] 🎨漫画小屋 · https://m.dm.com
+- [可用] 🎨永远漫画 · https://www.yydsmh.com/
+- [重复剔除] 🏷🎨番茄漫画(APP) · https://fanqienovel.com##漫画版
+- [可用] 🎨178漫画网-幕惜 · https://www.patternrecognition.cn
+- [可用] 🎨爱优漫画 · https://m.iyouman.com
+- [剔除-无法访问] 🎨包子漫画 · https://cn.bzmanga.com
+- [可用] 🎨吉站漫画 · https://m.g-mh.org/
+- [可用] 🎨图库漫画 · https://www.tuku.cc
+- [可用] 🎨看漫 · https://m.kanman.com/
+- [剔除-无法访问] 🎨G社漫画/包子漫画 · https://manhuafree.com
+- [可用] 🎨新人漫画 · https://xapi.xinmanhua.net
+- [可用] 🎨学外漫画 · https://www.xwmanhua.com
+- [剔除-无法访问] 🌍📷🔞爱妹子 · https://xx.knit.bid/
+- [可用] 🎨漫画小屋 · https://m.dm5.com
+- [可用] 🎨拷贝漫画 · https://www.kaobei.org/
+- [剔除-无法访问] 🎨久久漫画 · https://www.jjmhw.cc
+- [可用] 🎨武芊漫画 · https://comic.mkzcdn.com
+- [可用] 🏛名著阅读 · https://api.520diandu.com
+- [可用] 🎨咚漫 · https://m.dongmanmanhua.cn
+- [可用] 🎨歪瑞古德漫画 · https://www.veryim.com
+- [剔除-无法访问] 🎨漫画搬运 · https://www.antbyw.com
+- [可用] 🏷🎨腾讯漫画 · https://ac.qq.com
+- [可用] 🎨滴滴漫画 · https://www.didimh.com
+- [可用] 🎨知音漫客 · https://m.zymk.cn/
+- [剔除-无法访问] 🎨笔趣漫画 · https://www.biqumh.com
+- [可用] 🎨酸奶漫画 · https://m.1kkk.com
+- [可用] 🎨快看漫画 · https://m.kuaikanmanhua.com/
+- [剔除-无法访问] 🎨漫畫狗网 · https://dogemanga.com
+- [可用] 🎨全免漫画 · https://api-cdn.kaimanhua.com/##@遇知
+
+### 视频（共 12 条，保留 8 条）
+- [可用] 🔞🎬LissAV · https://lissav.sbs/asian/zh-CN
+- [剔除-视频能力不支持] 🎬OmoFun 动漫 · https://www.omofuns.com
+- [可用] 🔞🎬黄果短剧 · https://hgai60.com
+- [剔除-视频能力不支持] 🏷🎬番茄短剧·漫剧(APP) · https://api5-normal-sinfonlineb.fqnovel.com##短剧版
+- [可用] 🎬非凡资源网 · http://23.225.142.42
+- [可用] 🎬量子资源网 · http://23.224.101.30/
+- [可用] 🎬奈飞工厂 · https://www.netflixgc.com
+- [可用] 🎬U酷资源 · https://ukuzy.com/
+- [剔除-无法访问] 🎬电源先生 · https://silidm.com
+- [剔除-视频能力不支持] 🎬榴莲影视 · https://66yy.net
+- [可用] 🎬红牛资源 · https://hongniuziyuan.com
+- [可用] 🎬爱听短剧 · APP短剧接口
+
+## 重复书源处理
+
+- 保留 `🏷番茄小说（聚合）`（https://fanqienovel.com），剔除：🏷🔊番茄听书(APP)(https://fanqienovel.com##听书版)、🏷🎨番茄漫画(APP)(https://fanqienovel.com##漫画版)
+- 保留 `📂⚡云中书库`（http://www.yunxs.la），剔除：⚡📂云中书库(http://www.yunxs.la/##@遇知)
+- 保留 `🔞第一版主网`（https://m.03banzhu.cc），剔除：🔞第一版主网(https://m.diyibanzhu2.online/)
+- 保留 `📂米读小说`（https://m.nsdkh.com），剔除：📂米读小说(http://m.miduxs.com)
+- 保留 `⚡📂顶点小说`（http://www.23uswx.la），剔除：⚡📂顶点小说(https://www.dingdian911.com)
+- 保留 `📂笔趣阁`（https://www.ibiquge.la），剔除：📂笔趣阁(https://m.biquge365.net#)、📂笔趣阁(https://www.smepc.com)、📂笔趣阁(http://www.8biquge.com)、📂笔趣阁(https://www.xbiquge.la/)、📂笔趣阁(https://apibi.cc)、📂笔趣阁(https://m.bqg9.xyz)、📂笔趣阁(https://www.biqusan.com/)、📂笔趣阁(https://m.bqg6.xyz)、📂笔趣阁(http://wap.biqige.info)、📂笔趣阁(https://www.tianxiabachang.cn)
+- 保留 `🔞PO18文学`（https://www.po18dd.com），剔除：🔞PO18文学(https://m.po18sf.com#🎃)、🔞PO18文学(https://wap.po18bl.com/)、🔞PO18文学(https://www.po18m.vip#🎃)
+- 保留 `📂⚡手机看书`（https://www.sjks88.com#），剔除：📂⚡手机看书(https://sjks8.cc)
+- 保留 `⚡📂笔趣全家桶`（https://m.xzdzn.com），剔除：⚡📂笔趣全家桶(https://m.sdthy.net)
+- 保留 `🔞御宅屋`（https://yswhub.cc），剔除：🔞御宅屋(https://yuzhaiwu1.xyz/##ʕ ᵔᴥᵔ ʔ喜静)、🔞御宅屋(https://blnovel.cc)
+- 保留 `🔞新御书屋`（https://m.yushuwu.club），剔除：🔞新御书屋(https://m.xyushuwu.me/)
+- 保留 `⚡📂笔趣阁`（https://www.xbiqusa.net），剔除：⚡📂笔趣阁(http://www.xbqgxs.net)、⚡📂笔趣阁(http://www.biqugere.net)、⚡📂笔趣阁(http://m.xbiqukun.com#)、⚡📂笔趣阁(http://m.biqusk.net)、⚡📂笔趣阁(https://www.biquge.casa)、⚡📂笔趣阁(http://www.bbiquge8.net/)、⚡📂笔趣阁(https://m.aibqu.com/)、⚡📂笔趣阁(https://www.biquge55.net)、⚡📂笔趣阁(https://www.x520xs.com/##@遇知)、⚡📂笔趣阁(https://www.biqvge99.cc/#pb1101)、⚡📂笔趣阁(https://www.8tsw.com)、⚡📂笔趣阁(https://www.biquge78.cc)、⚡📂笔趣阁(https://www.conglianhao.com/)
+- 保留 `📂⚡言情小说`（https://m.bgnovel.com），剔除：📂⚡言情小说(http://m.xianqihaotianmi.org)、📂⚡言情小说(https://m.xs8.cn)
+- 保留 `📂顶点小说`（https://www.ddyveshv.cc），剔除：📂顶点小说(https://www.dingdian888.com)、📂顶点小说(https://www.dyueshu.cc/)、📂顶点小说(https://m.terry-haass.com)
+- 保留 `📂⚡速读谷`（https://www.suduguu.com/），剔除：📂⚡速读谷(https://sudugu520.com)
+- 保留 `⚡📂键盘小说`（http://www.janpn.org），剔除：⚡📂键盘小说(https://www.janpn.net/)
+- 保留 `⚡📂天域小说`（http://www.tycqzw.info），剔除：⚡📂天域小说(https://www.tycqzw.com)
+- 保留 `⚡📂鬼吹灯`（http://www.cxzz958.com），剔除：⚡📂鬼吹灯(http://www.gdbzkz.la)
+- 保留 `📂⚡八一中文`（http://www.81shuku.info），剔除：📂⚡八一中文(http://www.wangshuwx.com)
+- 保留 `🔞耽美小说`（https://www.danmeis.com），剔除：🔞耽美小说(http://m.blxsw.foreverx.cn)、🔞耽美小说(https://www.dmx5.cc)
+- 保留 `🎨酸奶漫画`（https://m.1kkk.com），剔除：🎨酸奶漫画(https://m.kkk.com)
+- 保留 `🎨漫画小屋`（https://m.dm5.com），剔除：🎨漫画小屋(https://m.dm.com)
+- 保留 `⚡📂手机小说`（http://www.sjshuku.com），剔除：⚡📂手机小说(https://www.shoujix.com)
+- 保留 `⚡📂全本小说`（https://www.quanben5.com），剔除：⚡📂全本小说(http://www.sh5300.com)、⚡📂全本小说(http://119.45.176.116:5006)、⚡📂全本小说(https://www.quanben.io)、⚡📂全本小说(https://www.qb5.io/)
+- 保留 `📂⚡得奇小说网`（https://www.deqitxt.com），剔除：📂⚡得奇小说网(https://www.deqixs.org)
+- 保留 `📂⚡笔趣阁`（https://www.bqquge.org/），剔除：📂⚡笔趣阁(https://www.byqg.cc)、📂⚡笔趣阁(https://www.whzh-xs.cc)
+- 保留 `📂小小阅读`（https://s.mysignal.cn），剔除：📂小小阅读(https://s.chuangke.tv)
+- 保留 `📂零点看书`（http://23.225.143.232），剔除：📂零点看书(http://www.chensiwx.info)
+- 保留 `⚡📂超凡小说`（http://wap.pan6.info），剔除：⚡📂超凡小说(https://wap.pan8.org#🎃)
+- 保留 `📂独步小说`（https://www.dbxsz.com/），剔除：📂独步小说(https://www.dbxsn.com)
+- 保留 `⚡📂星空小说`（https://api-bc.zonghengxiaoshuo.com），剔除：⚡📂星空小说(http://wap.aixszw.net)
+- 保留 `📂⚡小说阅读`（https://www.readnovel.com），剔除：📂⚡小说阅读(http://www.xiaoshuoge.la/)
+- 保留 `⚡📂笔尖中文`（http://www.xbiquwk.com/），剔除：⚡📂笔尖中文(http://www.badaoge.la)
+- 保留 `📂⚡猪猪小说`（https://gg.zzxsa.com），剔除：📂⚡猪猪小说(http://www.zzs5.net#♤yc)
+- 保留 `⚡📂多看阅读`（https://www.dkmi.com），剔除：⚡📂多看阅读(https://www.duokan.com)
+- 保留 `📂⚡偶然中文`（https://m.or77.net#🎃），剔除：📂⚡偶然中文(https://m.or7.net##偶然)
+
+## 被剔除书源明细
+
+- [剔除-无法访问] 📂清文小说 · https://www.qingwenxs.com/ — 域名/接口均无法访问：https://www.qingwenxs.com/ → timeout；https://www.qingwenxs.com/search/?keyword=%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-视频能力不支持] 🎬OmoFun 动漫 · https://www.omofuns.com — 视频正文返回第三方解析页而非视频直链，iOS 无法播放；使用了 iOS 不支持的接口：java.io 文件/字符流（仅支持内存 ByteArray 流）
+- [重复剔除] ⚡📂顶点小说 · https://www.dingdian911.com —
+- [剔除-无法访问] 🔞🎨🎬禁漫天堂 · https://jmtt1.net — 域名/接口均无法访问：https://jmtt1.net → timeout
+- [剔除-无法访问] 🎨豆包漫画 · https://www.doubaomanhua.com — 域名/接口均无法访问：https://www.doubaomanhua.com → connect；https://www.doubaomanhua.com/search?q=%E6%B5%8B%E8%AF%95 → connect
+- [剔除-无法访问] 📂好读小说网 · https://m.hodei.net — 域名/接口均无法访问：https://m.hodei.net → timeout；https://m.hodei.net/search/result.html?searchkey=%E6%B5%8B%E8%AF%95&page=1 → timeout
+- [剔除-无法访问] 🔞小黄书 · https://xchina02.com/ — 域名/接口均无法访问：https://xchina02.com/ → timeout；https://xchina02.com/search?q=%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-无法访问] 📂Lofter · 📖Lofter — 域名/接口均无法访问：📖Lofter → invalid-url
+- [剔除-脚本不兼容] 📂⚡爱看书免费小说API · https://cxb-pro.cread.com — 使用了 iOS 不支持的接口：java.util.zip 压缩流（未实现）；使用了 iOS 不支持的接口：java.math.BigInteger 大数运算（未实现）
+- [剔除-无法访问] 📂哔哩小说 · https://www.bilixs.net — 域名/接口均无法访问：https://www.bilixs.net → timeout；https://www.bilixs.net/book/lastupdate_0_0_0_0_0_0_0_ → timeout
+- [剔除-无法访问] 📷🎨🔞三四娱乐 · https://www.pp3004.com/ — 域名/接口均无法访问：https://www.pp3004.com/ → timeout
+- [剔除-无法访问] 📂思路客 · https://www.szndz.com — 域名/接口均无法访问：https://www.szndz.com → timeout
+- [剔除-无法访问] 📂⚡十八书库 · https://www.18shuku.com — 域名/接口均无法访问：https://www.18shuku.com → connect
+- [剔除-无法访问] 📂猫扑中文文学 · https://m.aofengzw.com — 域名/接口均无法访问：https://m.aofengzw.com → timeout；https://m.aofengzw.com/page/search.html → timeout
+- [剔除-无法访问] 📂哎呦文学 · https://www.auwxw.com — 域名/接口均无法访问：https://www.auwxw.com → timeout
+- [重复剔除] 📂笔趣阁 · https://m.biquge365.net# —
+- [剔除-无法访问] 📘ESJ Zone · https://www.esjzone.one — 域名/接口均无法访问：https://www.esjzone.one → timeout；https://www.esjzone.one/tags/%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-脚本不兼容] 📘哔哩轻小说 · https://www.bilinovel.net — 使用了 iOS 不支持的接口：验证码识别（需人工弹窗输入）
+- [剔除-无法访问] ⚡📂独步小说 · https://www.dbxsd.com — 域名/接口均无法访问：https://www.dbxsd.com → timeout
+- [剔除-无法访问] 🔞爱丽丝书屋 · https://www.alicesw.com — 域名/接口均无法访问：https://www.alicesw.com → connect
+- [剔除-无法访问] 📂下书看 · http://www.xiashukan.com/ — 域名/接口均无法访问：http://www.xiashukan.com/ → HTTP 502；http://www.xiashukan.com/s.php?keyword=%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-无法访问] ⚡📂九九藏书 · https://www.sangshixs.com — 域名/接口均无法访问：https://www.sangshixs.com → connect
+- [重复剔除] 🔞御宅屋 · https://yuzhaiwu1.xyz/##ʕ ᵔᴥᵔ ʔ喜静 — 域名/接口均无法访问：https://yuzhaiwu1.xyz/##ʕ ᵔᴥᵔ ʔ喜静 → timeout
+- [重复剔除] 🏷🔊番茄听书(APP) · https://fanqienovel.com##听书版 —
+- [重复剔除] 🔞新御书屋 · https://m.xyushuwu.me/ —
+- [剔除-无法访问] ⚡📂玩文小说 · https://www.wanwx.com — 域名/接口均无法访问：https://www.wanwx.com → timeout；https://www.wanwx.com/search → timeout
+- [重复剔除] ⚡📂笔趣阁 · http://www.xbqgxs.net — 域名/接口均无法访问：http://www.xbqgxs.net → HTTP 502
+- [重复剔除] 📂⚡言情小说 · http://m.xianqihaotianmi.org —
+- [重复剔除] 📂顶点小说 · https://www.dingdian888.com — 域名/接口均无法访问：https://www.dingdian888.com → timeout；https://www.dingdian888.com/s.php → timeout
+- [重复剔除] 📂⚡速读谷 · https://sudugu520.com —
+- [重复剔除] ⚡📂云中书库 · http://www.yunxs.la/##@遇知 —
+- [重复剔除] ⚡📂笔趣阁 · http://www.biqugere.net —
+- [剔除-无法访问] 🔞成人小说网 · https://www.aaccoo.com — 域名/接口均无法访问：https://www.aaccoo.com → timeout
+- [重复剔除] ⚡📂笔趣阁 · http://m.xbiqukun.com# —
+- [剔除-无法访问] ⚡📂9559小说 · https://www.95590.org — 域名/接口均无法访问：https://www.95590.org → HTTP 502
+- [重复剔除] ⚡📂键盘小说 · https://www.janpn.net/ —
+- [重复剔除] ⚡📂鬼吹灯 · http://www.gdbzkz.la —
+- [剔除-无法访问] 📂小强小说 · http://123xiaoqiang.me#🎃 — 域名/接口均无法访问：http://123xiaoqiang.me#🎃 → UnicodeEncodeError
+- [剔除-无法访问] 📘🎨KL-Manga · https://klmanga.show — 域名/接口均无法访问：https://klmanga.show → timeout
+- [剔除-无法访问] 📂⚡移动阅读# · http://m.ndlib.com — 域名/接口均无法访问：http://m.ndlib.com → HTTP 502
+- [剔除-规则缺失] 📥8小说网 · https://txt800.com — 缺少目录规则 chapterList；缺少正文规则 content
+- [重复剔除] 🔞PO18文学 · https://m.po18sf.com#🎃 —
+- [剔除-无法访问] 🔞御书屋 · https://m.yuzhai.info — 域名/接口均无法访问：https://m.yuzhai.info → timeout
+- [重复剔除] 🔞耽美小说 · http://m.blxsw.foreverx.cn —
+- [重复剔除] 🎨酸奶漫画 · https://m.kkk.com —
+- [重复剔除] ⚡📂笔趣阁 · http://m.biqusk.net —
+- [重复剔除] 🎨漫画小屋 · https://m.dm.com —
+- [重复剔除] ⚡📂全本小说 · http://www.sh5300.com —
+- [剔除-无法访问] ⚡📂八一中文网 · https://m.zwduxs.com — 域名/接口均无法访问：https://m.zwduxs.com → connect；http://m.zwduxs.com/s.php?keyword=%E6%B5%8B%E8%AF%95&t=1 → HTTP 502
+- [重复剔除] 📂⚡笔趣阁 · https://www.byqg.cc —
+- [重复剔除] ⚡📂笔趣全家桶 · https://m.sdthy.net —
+- [剔除-无法访问] 📂大唐小说 · https://www.dtxsw.com — 域名/接口均无法访问：https://www.dtxsw.com → timeout
+- [重复剔除] ⚡📂笔趣阁 · https://www.biquge.casa —
+- [重复剔除] 📂小小阅读 · https://s.chuangke.tv —
+- [剔除-无法访问] 📂男友书屋 · https://www.nanyou15.com — 域名/接口均无法访问：https://www.nanyou15.com → timeout
+- [重复剔除] 🏷🎨番茄漫画(APP) · https://fanqienovel.com##漫画版 —
+- [重复剔除] ⚡📂超凡小说 · https://wap.pan8.org#🎃 —
+- [重复剔除] 📂笔趣阁 · https://www.smepc.com —
+- [剔除-无法访问] 📂新落秋 · https://www.hzcjn.com — 域名/接口均无法访问：https://www.hzcjn.com → timeout
+- [剔除-视频能力不支持] 🏷🎬番茄短剧·漫剧(APP) · https://api5-normal-sinfonlineb.fqnovel.com##短剧版 — 视频正文依赖安卓本地文件（java.readFile/downloadFile + file://），iOS 无法播放；使用了 iOS 不支持的接口：文件读写接口（java.readFile/downloadFile 等）
+- [重复剔除] 📂⚡笔趣阁 · https://www.whzh-xs.cc —
+- [重复剔除] 📂⚡八一中文 · http://www.wangshuwx.com —
+- [剔除-无法访问] 📂⚡天涯书库 · https://tianyashuku.net — 域名/接口均无法访问：https://tianyashuku.net → connect；http://tianyashuku.net/< → HTTP 502
+- [剔除-无法访问] ⚡📂新笔趣阁 · https://www.xbqg777.com — 域名/接口均无法访问：https://www.xbqg777.com → timeout；https://www.xbqg777.com/search?keyword=%E6%B5%8B%E8%AF%95 → timeout
+- [重复剔除] 📂笔趣阁 · http://www.8biquge.com —
+- [剔除-无法访问] 🔞🎬🎨UXX · https://www.uxxtv.com — 域名/接口均无法访问：https://www.uxxtv.com → timeout
+- [重复剔除] 📂零点看书 · http://www.chensiwx.info —
+- [剔除-无法访问] 📥苦瓜书盘 · https://kgbook.com — 缺少正文规则 content；域名/接口均无法访问：https://kgbook.com → timeout
+- [剔除-无法访问] 📂西瓜免费 · 🥝西瓜免费小说App🍒 — 使用了 iOS 不支持的接口：java.security 非对称/签名类（未实现）；使用了 iOS 不支持的接口：java.security 非对称/签名类（未实现）
+- [重复剔除] ⚡📂天域小说 · https://www.tycqzw.com —
+- [剔除-无法访问] 🎨包子漫画 · https://cn.bzmanga.com — 域名/接口均无法访问：https://cn.bzmanga.com → timeout；https://cn.bzmanga.com/search?q=%E6%B5%8B%E8%AF%95 → timeout
+- [重复剔除] 📂独步小说 · https://www.dbxsn.com —
+- [重复剔除] 📂⚡得奇小说网 · https://www.deqixs.org —
+- [重复剔除] ⚡📂星空小说 · http://wap.aixszw.net —
+- [剔除-无法访问] 🔞BL小说 · https://m.xtfree1.com — 域名/接口均无法访问：https://m.xtfree1.com → timeout
+- [剔除-无法访问] 📂爱笔趣阁# · https://www.ibiquge.info/ — 域名/接口均无法访问：https://www.ibiquge.info/ → connect
+- [重复剔除] 📂笔趣阁 · https://www.xbiquge.la/ — 域名/接口均无法访问：https://www.xbiquge.la/ → connect；https://www.xbiquge.la/modules/article/waps.php?searchkey=%E6%B5%8B%E8%AF%95 → connect
+- [重复剔除] 📂⚡小说阅读 · http://www.xiaoshuoge.la/ —
+- [重复剔除] 📂⚡猪猪小说 · http://www.zzs5.net#♤yc — 域名/接口均无法访问：http://www.zzs5.net#♤yc → UnicodeEncodeError
+- [剔除-无法访问] 📂白鹿书院 · https://s.bailushuyuan.org — 域名/接口均无法访问：https://s.bailushuyuan.org → timeout；https://s.bailushuyuan.org/言情小说 → UnicodeEncodeError
+- [重复剔除] ⚡📂笔趣阁 · http://www.bbiquge8.net/ —
+- [重复剔除] ⚡📂笔趣阁 · https://m.aibqu.com/ —
+- [重复剔除] ⚡📂笔趣阁 · https://www.biquge55.net —
+- [剔除-无法访问] 📂⚡免费言情小说网 · https://wap.k798.org — 域名/接口均无法访问：https://wap.k798.org → timeout；https://wap.k798.org/s.php → timeout
+- [剔除-无法访问] 📂笔库小说 · http://m.bikuxs.com — 域名/接口均无法访问：http://m.bikuxs.com → timeout
+- [剔除-无法访问] 📂⚡网络小说 · http://www.swx.cc/ — 域名/接口均无法访问：http://www.swx.cc/ → timeout
+- [剔除-无法访问] 📘轻小说 · https://lnovel.tw/ — 域名/接口均无法访问：https://lnovel.tw/ → timeout；https://lnovel.tw/books?page=1&q%5Bname_cont%5D=%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-无法访问] 📂⚡星星小说 · http://www.xxtxt.com — 域名/接口均无法访问：http://www.xxtxt.com → timeout；http://www.xxtxt.com/search.php?q=%E6%B5%8B%E8%AF%95 → timeout
+- [剔除-无法访问] 🎬最大资源网 · https://zuidazy.co — 域名/接口均无法访问：https://zuidazy.co → timeout
+- [剔除-无法访问] 📂⚡乡土小说 · https://www.xiangtxsw.com#一程 — 域名/接口均无法访问：https://www.xiangtxsw.com#一程 → timeout
+- [剔除-无法访问] 📂第一小说 · http://www.dyxs.net — 域名/接口均无法访问：http://www.dyxs.net → timeout
+- [剔除-无法访问] ⚡📂落霞读书 · https://luoxiadushu.com/ — 域名/接口均无法访问：https://luoxiadushu.com/ → timeout
+- [重复剔除] 🔞第一版主网 · https://m.diyibanzhu2.online/ — 域名/接口均无法访问：https://m.diyibanzhu2.online/ → timeout
+- [剔除-无法访问] 🎨G社漫画/包子漫画 · https://manhuafree.com — 域名/接口均无法访问：https://manhuafree.com → timeout
+- [重复剔除] 📂顶点小说 · https://www.dyueshu.cc/ —
+- [剔除-无法访问] 🌍📷🔞爱妹子 · https://xx.knit.bid/ — 域名/接口均无法访问：https://xx.knit.bid/ → ssl
+- [剔除-无法访问] 📂⚡雨鹿小说 · https://novel.yulu.local — 域名/接口均无法访问：https://novel.yulu.local → connect
+- [剔除-无法访问] 📂⚡少年小说网 · https://www.snxs.org — 域名/接口均无法访问：https://www.snxs.org → timeout
+- [重复剔除] 🔞PO18文学 · https://wap.po18bl.com/ —
+- [剔除-无法访问] 📂⚡东滩小说 · http://www.dongtanxs.com## — 域名/接口均无法访问：http://www.dongtanxs.com## → HTTP 502
+- [剔除-无法访问] 📂三九书屋 · https://www.sanjiushuwu.com — 域名/接口均无法访问：https://www.sanjiushuwu.com → timeout；https://www.sanjiushuwu.com/modules/article/search.php → timeout
+- [重复剔除] 🔞PO18文学 · https://www.po18m.vip#🎃 —
+- [剔除-无法访问] 📂灰色小说网 · http://www.huigre.com — 域名/接口均无法访问：http://www.huigre.com → timeout
+- [剔除-无法访问] 📂⚡66书吧 · https://66shuba.com — 域名/接口均无法访问：https://66shuba.com → timeout
+- [重复剔除] ⚡📂多看阅读 · https://www.duokan.com —
+- [重复剔除] 📂米读小说 · http://m.miduxs.com —
+- [重复剔除] 📂笔趣阁 · https://apibi.cc —
+- [重复剔除] ⚡📂笔尖中文 · http://www.badaoge.la —
+- [剔除-无法访问] 🎨久久漫画 · https://www.jjmhw.cc — 域名/接口均无法访问：https://www.jjmhw.cc → timeout
+- [剔除-无法访问] 📂⚡无奈书库 · https://www.52shuku123.org — 域名/接口均无法访问：https://www.52shuku123.org → timeout；https://www.52shuku123.org/modules/article/search.php → timeout
+- [重复剔除] 📂笔趣阁 · https://m.bqg9.xyz —
+- [剔除-无法访问] ⚡📂台湾小说网 · https://twshux.cc — 域名/接口均无法访问：https://twshux.cc → timeout
+- [剔除-脚本不兼容] 📂⚡乐读小说 · http://api.book.bookld.com/ — 使用了 iOS 不支持的接口：RSA 等非对称加密（java.createAsymmetricCrypto 未实现）；使用了 iOS 不支持的接口：java.security 非对称/签名类（未实现）
+- [剔除-无法访问] 📥知轩藏书 · https://zxcs.zip — 缺少目录规则 chapterList；缺少正文规则 content
+- [重复剔除] 🔞御宅屋 · https://blnovel.cc — 域名/接口均无法访问：https://blnovel.cc → timeout
+- [剔除-无法访问] 🎬电源先生 · https://silidm.com — 域名/接口均无法访问：https://silidm.com → timeout
+- [剔除-脚本不兼容] ⚡📂西瓜小说 · https://xgmf.zuanqianyi.com — 使用了 iOS 不支持的接口：java.security 非对称/签名类（未实现）
+- [剔除-视频能力不支持] 🎬榴莲影视 · https://66yy.net — 视频正文返回第三方解析页而非视频直链，iOS 无法播放
+- [剔除-无法访问] 🎨漫画搬运 · https://www.antbyw.com — 域名/接口均无法访问：https://www.antbyw.com → timeout
+- [重复剔除] ⚡📂全本小说 · http://119.45.176.116:5006 —
+- [剔除-无法访问] 📂⚡青藤文学 · https://www.deanmachine.net — 域名/接口均无法访问：https://www.deanmachine.net → timeout
+- [重复剔除] 📂⚡偶然中文 · https://m.or7.net##偶然 —
+- [剔除-无法访问] 📂⚡第二书包 · https://www.shubaoju.cc/ — 域名/接口均无法访问：https://www.shubaoju.cc/ → connect
+- [剔除-无法访问] 🎨笔趣漫画 · https://www.biqumh.com — 域名/接口均无法访问：https://www.biqumh.com → connect
+- [重复剔除] 📂笔趣阁 · https://www.biqusan.com/ — 域名/接口均无法访问：https://www.biqusan.com/ → timeout；https://www.biqusan.com/index.php?r=book/search&key=%E6%B5%8B%E8%AF%95&page=1 → timeout
+- [剔除-无法访问] 📂兔九三网 · https://www.tu93.club — 域名/接口均无法访问：https://www.tu93.club → timeout
+- [重复剔除] ⚡📂笔趣阁 · https://www.x520xs.com/##@遇知 —
+- [重复剔除] 📂顶点小说 · https://m.terry-haass.com —
+- [剔除-无法访问] 📂⚡连尚读书 · http://www.lsds.cn#♤yc — 域名/接口均无法访问：http://www.lsds.cn#♤yc → UnicodeEncodeError
+- [剔除-无法访问] 📂⚡品书楼网 · http://www.pinshulou.com — 域名/接口均无法访问：http://www.pinshulou.com → timeout
+- [重复剔除] 📂笔趣阁 · https://m.bqg6.xyz —
+- [剔除-无法访问] 📂⚡奇异书网 · http://www.qsyz.net/ — 域名/接口均无法访问：http://www.qsyz.net/ → timeout
+- [重复剔除] ⚡📂全本小说 · https://www.quanben.io —
+- [剔除-无法访问] 📂⚡武侠小说 · https://www.wuxiayue.com — 域名/接口均无法访问：https://www.wuxiayue.com → timeout
+- [剔除-无法访问] 📂⚡就去看网 · https://www.97k.cc — 域名/接口均无法访问：https://www.97k.cc → timeout
+- [重复剔除] ⚡📂笔趣阁 · https://www.biqvge99.cc/#pb1101 —
+- [重复剔除] 📂笔趣阁 · http://wap.biqige.info —
+- [剔除-无法访问] 🎨漫畫狗网 · https://dogemanga.com — 域名/接口均无法访问：https://dogemanga.com → timeout
+- [重复剔除] 📂⚡手机看书 · https://sjks8.cc —
+- [剔除-无法访问] 📂⚡齐鲁文学 · https://www.qiluwx.com — 域名/接口均无法访问：https://www.qiluwx.com → timeout；https://www.qiluwx.com/search/ → timeout
+- [重复剔除] ⚡📂笔趣阁 · https://www.8tsw.com —
+- [重复剔除] 📂笔趣阁 · https://www.tianxiabachang.cn —
+- [重复剔除] ⚡📂手机小说 · https://www.shoujix.com —
+- [重复剔除] ⚡📂全本小说 · https://www.qb5.io/ — 域名/接口均无法访问：https://www.qb5.io/ → connect
+- [剔除-无法访问] 📂笔趣阁#34 · https://www.bqgns.com — 域名/接口均无法访问：https://www.bqgns.com → timeout
+- [重复剔除] ⚡📂笔趣阁 · https://www.biquge78.cc —
+- [重复剔除] 🔞耽美小说 · https://www.dmx5.cc —
+- [重复剔除] ⚡📂笔趣阁 · https://www.conglianhao.com/ —
+- [剔除-无法访问] 🔞疯情书库 · http://aabook.cyou#🎃 — 域名/接口均无法访问：http://aabook.cyou#🎃 → UnicodeEncodeError
+- [剔除-规则缺失] 📥八零电子书 · https://m.txt808.cc — 缺少目录规则 chapterList；缺少正文规则 content
+- [剔除-无法访问] 📂⚡小说屋 · https://www.xiaoshuo5.com — 域名/接口均无法访问：https://www.xiaoshuo5.com → timeout
+- [重复剔除] 📂⚡言情小说 · https://m.xs8.cn —
+
+## 保留书源中仍有告警的（可用但有非致命问题）
+

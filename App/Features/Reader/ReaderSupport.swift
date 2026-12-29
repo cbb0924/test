@@ -354,54 +354,46 @@ struct ReaderSeekSlider: UIViewRepresentable {
     }
 }
 
-struct ReaderChapterSlider: View {
-    let directory: ReaderChapterDirectory
-    let currentNumber: Int
-    let progress: Double
+/// Bottom-panel progress control: the slider tracks the current chapter's
+/// reading position (0–100%), not the chapter list. Dragging scrubs inside the
+/// chapter; the side arrows still move to the previous/next chapter.
+struct ReaderChapterProgressSlider: View {
+    let chapterNumber: Int
+    let chapterCount: Int
+    let position: Int
+    let contentLength: Int
     var canGoPrevious: Bool = true
     var canGoNext: Bool = true
     var isNight: Bool = false
     var isEInk: Bool = false
     var onStepChapter: ((Int) -> Void)?
-    let onSelect: (Int) -> Void
+    let onSeek: (Int) -> Void
     @State private var preview: Double?
 
     var body: some View {
-        let count = directory.readableIndices.count
-        let previewNumber = preview.map { Int($0) }
-        let number = previewNumber ?? currentNumber
-        let isScrubbing = previewNumber != nil
+        let length = max(contentLength, 1)
+        let progress = min(max(Double(position) / Double(length), 0), 1)
+        let previewProgress = preview.map { min(max($0, 0), 1) }
+        let shown = previewProgress ?? progress
+        let isScrubbing = previewProgress != nil
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                if let previewNumber, directory.readableIndices.indices.contains(previewNumber - 1) {
-                    Text(directory.rows[directory.readableIndices[previewNumber - 1]].title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                } else {
-                    Text("第 \(currentNumber) 章 · 共 \(count) 章")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Text("第 \(chapterNumber) 章 · 共 \(chapterCount) 章")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer(minLength: 4)
-                Group {
-                    if let previewNumber {
-                        Text("\(previewNumber) / \(count)")
-                    } else {
-                        Text(progress, format: .percent.precision(.fractionLength(0)))
-                    }
-                }
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(isScrubbing ? ReadingTheme.onAccent : .secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    isScrubbing
-                        ? ReadingTheme.accentFill
-                        : Color.primary.opacity(isNight ? 0.10 : 0.06),
-                    in: Capsule()
-                )
+                Text("本章 \(Int((shown * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(isScrubbing ? ReadingTheme.onAccent : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        isScrubbing
+                            ? ReadingTheme.accentFill
+                            : Color.primary.opacity(isNight ? 0.10 : 0.06),
+                        in: Capsule()
+                    )
             }
             .padding(.horizontal, 2)
 
@@ -421,17 +413,18 @@ struct ReaderChapterSlider: View {
                     .opacity(canGoPrevious ? 1 : 0.28)
                 }
 
-                if count > 1 {
-                    ReaderSeekSlider(value: Double(max(currentNumber, 1)), range: 1...Double(count), step: 1,
-                                     preview: $preview, label: "章节跳转", spokenValue: "第 \(number) 章，共 \(count) 章",
-                                     identifier: "reader.chapterSlider") { target in
-                        select(Int(target.rounded()))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
-                } else {
-                    ReadingProgressLine(value: progress)
-                        .padding(.vertical, 12)
+                ReaderSeekSlider(
+                    value: progress,
+                    range: 0 ... 1,
+                    step: nil,
+                    preview: $preview,
+                    label: "本章进度",
+                    spokenValue: "本章 \(Int((shown * 100).rounded()))%",
+                    identifier: "reader.chapterSlider"
+                ) { target in
+                    onSeek(Int((target * Double(length)).rounded()))
                 }
+                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
 
                 if let onStepChapter {
                     ReaderChromeCircleButton(
@@ -449,11 +442,6 @@ struct ReaderChapterSlider: View {
                 }
             }
         }
-    }
-
-    private func select(_ number: Int) {
-        guard directory.readableIndices.indices.contains(number - 1) else { return }
-        onSelect(directory.readableIndices[number - 1])
     }
 }
 

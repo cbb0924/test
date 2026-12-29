@@ -207,12 +207,35 @@ struct JavaScriptRuleEvaluatorTests {
 
     @Test func javaImporterDoesNotExposeArbitraryNativeClasses() throws {
         let value = try JavaScriptRuleEvaluator().evaluate(
-            script: "typeof Packages.java.io + ':' + typeof Packages.java.lang.Runtime + ':' + Object.isFrozen(Packages)",
+            script: "typeof Packages.java.io.ByteArrayInputStream + ':' + typeof Packages.java.io.File + ':' + typeof Packages.java.lang.Runtime + ':' + Object.isFrozen(Packages)",
             result: .null,
             executionContext: .init()
         )
 
-        #expect(value.value.stringValue == "undefined:undefined:true")
+        #expect(value.value.stringValue == "function:undefined:undefined:true")
+    }
+
+    @Test func supportsJdkLiteCompatibilityForCollectionsDigestAndStreams() throws {
+        let script = #"""
+            var list = new Packages.java.util.ArrayList();
+            list.add('a');
+            list.add('b');
+            var md = Packages.java.security.MessageDigest.getInstance('MD5');
+            var digest = md.digest(new Packages.java.lang.String('abc').getBytes('UTF-8'));
+            var hex = '';
+            for (var i = 0; i < digest.length; i++) {
+              var part = (digest[i] & 255).toString(16);
+              hex += part.length < 2 ? '0' + part : part;
+            }
+            var bos = new Packages.java.io.ByteArrayOutputStream();
+            bos.write(new Packages.java.lang.String('hi').getBytes('ISO-8859-1'));
+            var map = new Packages.java.util.HashMap();
+            map.put('n', String(list.size()));
+            list.size() + ':' + hex + ':' + bos.toString('UTF-8') + ':' + map.get('n') + ':' + java.md5Encode('abc');
+            """#
+        let value = try JavaScriptRuleEvaluator().evaluate(script: script, result: .null, executionContext: .init())
+
+        #expect(value.value.stringValue == "2:900150983cd24fb0d6963f7d28e17f72:hi:2:900150983cd24fb0d6963f7d28e17f72")
     }
 
     @Test func exposesDollarAsCurrentJSONForLegadoInlineExpressions() throws {

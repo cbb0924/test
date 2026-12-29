@@ -2,7 +2,9 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+#if SWIFT_PACKAGE
 import LegadoCore
+#endif
 
 struct ReaderView: View {
     @AppStorage(EPUBReadingMode.preferenceKey) private var defaultEPUBMode = EPUBReadingMode.original

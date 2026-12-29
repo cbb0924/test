@@ -296,6 +296,50 @@ final class BookCoverCache: @unchecked Sendable {
         cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
+    /// Stable-key cache (memory + disk) so previously downloaded covers render
+    /// immediately across launches and are only re-fetched when the book/cover changes.
+    private let logicalCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 260
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    private let diskDirectory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("CoverImages", isDirectory: true)
+    }()
+    private static let diskQueue = DispatchQueue(label: "legado.cover-cache.disk", qos: .utility)
+
+    nonisolated static func logicalKey(remoteURL: String, sourceID: String?, bookURL: String?, maxPixelSize: Int, loginRevision: UInt64) -> String {
+        "\(remoteURL)|\(sourceID ?? "")|\(bookURL ?? "")|\(maxPixelSize)|\(loginRevision)"
+    }
+
+    private static func diskFileName(for key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".img"
+    }
+
+    func logicalImage(forKey key: String) -> UIImage? {
+        if let image = logicalCache.object(forKey: key as NSString) { return image }
+        let file = diskDirectory.appendingPathComponent(Self.diskFileName(for: key))
+        guard let data = try? Data(contentsOf: file), let image = UIImage(data: data) else { return nil }
+        logicalCache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    nonisolated static func cachedImage(forLogicalKey key: String) -> UIImage? {
+        shared.logicalImage(forKey: key)
+    }
+
+    private func storeLogical(_ image: UIImage, forKey key: String) {
+        logicalCache.setObject(image, forKey: key as NSString)
+        guard let data = image.jpegData(compressionQuality: 0.86) ?? image.pngData() else { return }
+        let directory = diskDirectory
+        let file = directory.appendingPathComponent(Self.diskFileName(for: key))
+        Self.diskQueue.async {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+        }
+    }
 
     func image(forKey key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
@@ -317,6 +361,10 @@ final class BookCoverCache: @unchecked Sendable {
     }
 
     nonisolated static func load(remoteURL: String, source: BookSource?, bookURL: String?, maxPixelSize: Int) async -> UIImage? {
+        let loginRevision = source.map { BookSourceRuntimeStore.shared.loginRevision(for: $0.id) } ?? 0
+        let stableLogicalKey = logicalKey(remoteURL: remoteURL, sourceID: source?.id, bookURL: bookURL,
+                                          maxPixelSize: maxPixelSize, loginRevision: loginRevision)
+        if let cached = shared.logicalImage(forKey: stableLogicalKey) { return cached }
         var key = "\(remoteURL)#\(maxPixelSize)"
         let data: Data?
         if remoteURL.hasPrefix("data:image/") {
@@ -349,6 +397,7 @@ final class BookCoverCache: @unchecked Sendable {
         }.value
         if let decoded {
             shared.store(decoded, forKey: key)
+            shared.storeLogical(decoded, forKey: stableLogicalKey)
         }
         return decoded
     }
@@ -384,6 +433,18 @@ struct BookCoverArtwork: View {
                           loginRevision: source.map { BookSourceRuntimeStore.shared.loginRevision(for: $0.id) } ?? 0)
     }
 
+    private func logicalKey(for input: CoverInput) -> String {
+        BookCoverCache.logicalKey(remoteURL: input.url, sourceID: input.sourceID, bookURL: input.bookURL,
+                                  maxPixelSize: input.pixels, loginRevision: input.loginRevision)
+    }
+
+    /// Previously cached cover for the current input, readable synchronously so the
+    /// cover never flashes the placeholder or hits the network again on relaunch.
+    private var cachedCover: UIImage? {
+        guard let cacheKey else { return nil }
+        return BookCoverCache.cachedImage(forLogicalKey: logicalKey(for: cacheKey))
+    }
+
     private var coverStyle: Int {
         switch title {
         case "长夜里的灯": 0
@@ -403,7 +464,7 @@ struct BookCoverArtwork: View {
 
     var body: some View {
         let displayImage: UIImage? = if let cacheKey {
-            loadedKey == cacheKey ? loadedImage : nil
+            loadedKey == cacheKey ? loadedImage : cachedCover
         } else {
             nil
         }
@@ -430,6 +491,11 @@ struct BookCoverArtwork: View {
                 loadedImage = nil
                 return
             }
+            if let cached = BookCoverCache.cachedImage(forLogicalKey: logicalKey(for: key)) {
+                loadedKey = key
+                loadedImage = cached
+                return
+            }
             if let decoded = await BookCoverCache.load(remoteURL: remoteURL, source: source, bookURL: bookURL,
                                                        maxPixelSize: targetMaxPixelSize),
                !Task.isCancelled {
@@ -441,63 +507,30 @@ struct BookCoverArtwork: View {
 
     private var placeholder: some View {
         ZStack(alignment: .topLeading) {
-            coverColor
-            Canvas { context, size in
-                drawArtwork(context: context, size: size)
-            }
-            VStack(alignment: .leading, spacing: width * 0.10) {
-                Text(coverStyle == 0 ? title.map(String.init).joined(separator: "\n") : title)
-                    .font(.system(size: max(9, width * (coverStyle == 0 ? 0.16 : 0.18)), weight: .medium, design: .serif))
-                    .lineLimit(coverStyle == 0 ? 7 : 4)
-                    .minimumScaleFactor(0.65)
-                    .frame(maxWidth: coverStyle == 0 ? width * 0.32 : .infinity, alignment: .leading)
+            LinearGradient(colors: [coverColor.opacity(0.88), coverColor], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Image(systemName: "book.closed.fill")
+                .font(.system(size: width * 0.40, weight: .regular))
+                .foregroundStyle(.white.opacity(0.12))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.trailing, width * 0.08)
+                .padding(.bottom, width * 0.06)
+            VStack(alignment: .leading, spacing: width * 0.08) {
+                Text(title)
+                    .font(.system(size: max(9, width * 0.17), weight: .semibold, design: .serif))
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.7)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
                 if !author.isEmpty, width >= 50 {
                     Text(author)
-                        .font(.system(size: max(7, width * 0.09)))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .font(.system(size: max(7, width * 0.085)))
+                        .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(.white.opacity(0.94))
-            .padding(width * 0.15)
-            .padding(.top, coverStyle == 1 ? height * 0.33 : 0)
+            .foregroundStyle(.white.opacity(0.95))
+            .padding(width * 0.14)
         }
-    }
-
-    private func drawArtwork(context: GraphicsContext, size: CGSize) {
-        if coverStyle == 0 {
-            let moon = CGRect(x: size.width * 0.68, y: size.height * 0.18, width: size.width * 0.17, height: size.width * 0.17)
-            context.fill(Path(ellipseIn: moon), with: .color(Color(red: 0.89, green: 0.87, blue: 0.81)))
-        } else if coverStyle == 1 {
-            let normalizedPoints: [CGPoint] = [
-                .init(x: 0.12, y: 0.19), .init(x: 0.39, y: 0.11), .init(x: 0.62, y: 0.22),
-                .init(x: 0.88, y: 0.13), .init(x: 0.76, y: 0.42), .init(x: 0.33, y: 0.48)
-            ]
-            let points = normalizedPoints.map { point in
-                CGPoint(x: point.x * size.width, y: point.y * size.height)
-            }
-            var constellation = Path()
-            constellation.addLines(points)
-            context.stroke(constellation, with: .color(.white.opacity(0.22)), lineWidth: 0.6)
-            for point in points {
-                context.fill(Path(ellipseIn: CGRect(x: point.x, y: point.y, width: 1.5, height: 1.5)), with: .color(.white.opacity(0.7)))
-            }
-        } else {
-            let arch = CGRect(x: size.width * 0.28, y: size.height * 0.40, width: size.width * 0.58, height: size.height * 0.48)
-            context.fill(Path(roundedRect: arch, cornerRadius: size.width * 0.29), with: .color(.white.opacity(0.25)))
-        }
-        for index in 0..<3 {
-            var horizon = Path()
-            let baseline = size.height * (0.78 + CGFloat(index) * 0.065)
-            horizon.move(to: CGPoint(x: 0, y: baseline))
-            horizon.addCurve(
-                to: CGPoint(x: size.width, y: baseline + 8),
-                control1: CGPoint(x: size.width * 0.3, y: baseline + 18),
-                control2: CGPoint(x: size.width * 0.6, y: baseline - 20)
-            )
-            context.stroke(horizon, with: .color(.white.opacity(0.17)), lineWidth: 0.7)
-        }
-
     }
 }
 

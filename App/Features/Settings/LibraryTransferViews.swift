@@ -91,6 +91,11 @@ struct OfflineBooksView: View {
     @State private var loading = false
     @State private var message: String?
     @State private var removal: OfflineEditionProgress?
+    @State private var exportedIDs: Set<String> = []
+    @State private var exportBook: Book?
+    @State private var comicExport: ComicExportFile?
+    @State private var exportingID: String?
+    private static let exportedDefaultsKey = "offlineEditionExportedIDs"
 
     var body: some View {
         List {
@@ -101,7 +106,10 @@ struct OfflineBooksView: View {
             } footer: { Text("已下载的正文可离线阅读。重新打开应用后，进行中的下载会继续。") }
             ForEach(progress) { item in
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(item.title).font(.headline)
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(item.title).font(.headline)
+                        if exportedIDs.contains(item.id) { ExportedTag() }
+                    }
                     ProgressView(value: Double(item.saved), total: Double(max(1, item.total)))
                     Text("\(status(item)) · 正文 \(item.textSaved)/\(item.total) 章").font(.caption)
                     if item.imagesFound > 0 { Text("图片 \(item.imagesSaved)/\(item.imagesFound)").font(.caption) }
@@ -114,6 +122,8 @@ struct OfflineBooksView: View {
                                 perform { try await OfflineEditions.shared.activate(sources: sources.sources); try await OfflineEditions.shared.resume(item.id) }
                             }
                         }
+                        Button(exportingID == item.id ? "导出中…" : "导出") { beginExport(item) }
+                            .disabled(exportingID != nil || (item.textSaved == 0 && item.imagesSaved == 0))
                         Spacer()
                         Button("移除下载", role: .destructive) { removal = item }
                     }.buttonStyle(.borderless)
@@ -140,17 +150,58 @@ struct OfflineBooksView: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { picking = false } } }
             }
         }
+        .sheet(item: $exportBook) { book in
+            ReadingCopySheet(book: book) { markExported(book.id) }
+        }
+        .sheet(item: $comicExport) { file in
+            ComicExportResultView(file: file)
+        }
         .alert(item: $removal) { item in
             Alert(title: Text("移除《\(item.title)》的离线下载？"), primaryButton: .destructive(Text("移除")) {
+                clearExported(item.id)
                 perform { try await OfflineEditions.shared.remove(item.id) }
             }, secondaryButton: .cancel())
         }
         .task {
+            exportedIDs = Set(UserDefaults.standard.stringArray(forKey: Self.exportedDefaultsKey) ?? [])
             do {
                 try await OfflineEditions.shared.activate(sources: sources.sources)
                 for await items in try await OfflineEditions.shared.observe() { progress = items }
             } catch { message = error.localizedDescription }
         }
+    }
+
+    private func beginExport(_ item: OfflineEditionProgress) {
+        guard exportingID == nil else { return }
+        exportingID = item.id
+        Task {
+            defer { exportingID = nil }
+            do {
+                let stored = try await OfflineEditions.shared.editionBook(id: item.id)
+                let book = library.books.first { $0.id == item.id } ?? stored
+                guard let book else { message = "找不到这本书的信息。"; return }
+                let source = sources.sources.first { $0.id == book.origin }
+                if book.type == 2 || source?.bookSourceType == 2 {
+                    let url = try await OfflineEditions.shared.exportComicArchive(id: item.id)
+                    markExported(item.id)
+                    comicExport = ComicExportFile(url: url, bookID: item.id)
+                } else {
+                    exportBook = book
+                }
+            } catch {
+                message = "导出失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func markExported(_ id: String) {
+        exportedIDs.insert(id)
+        UserDefaults.standard.set(Array(exportedIDs), forKey: Self.exportedDefaultsKey)
+    }
+
+    private func clearExported(_ id: String) {
+        exportedIDs.remove(id)
+        UserDefaults.standard.set(Array(exportedIDs), forKey: Self.exportedDefaultsKey)
     }
 
     private func status(_ item: OfflineEditionProgress) -> String {
@@ -195,6 +246,52 @@ struct OfflineBooksView: View {
             }
             try await OfflineEditions.shared.enqueue(book: target, chapters: chapters, source: source, scope: scope)
         } catch { message = error.localizedDescription }
+    }
+}
+
+private struct ExportedTag: View {
+    var body: some View {
+        Text("已导出")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(ReadingTheme.accent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(ReadingTheme.accent.opacity(0.14), in: Capsule())
+            .accessibilityLabel("已导出")
+    }
+}
+
+private struct ComicExportFile: Identifiable {
+    let id = UUID()
+    let url: URL
+    let bookID: String
+}
+
+private struct ComicExportResultView: View {
+    let file: ComicExportFile
+    @Environment(\.dismiss) private var dismiss
+    @State private var saving = false
+
+    var body: some View {
+        ReadingNavigationStack {
+            Form {
+                Section {
+                    Label(file.url.lastPathComponent, systemImage: "book.closed")
+                    Button { saving = true } label: { Label("存储到文件", systemImage: "folder") }
+                    ReadingShareLink(item: file.url) { Label("分享文件", systemImage: "square.and.arrow.up") }
+                } footer: {
+                    Text("漫画已打包为 CBZ，可保存到文件或分享给其他阅读应用。")
+                }
+            }
+            .navigationTitle("漫画已导出")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
+            }
+            .sheet(isPresented: $saving) {
+                FileExportPicker(url: file.url) { saving = false }
+            }
+        }
     }
 }
 

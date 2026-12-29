@@ -1468,35 +1468,41 @@ struct ReaderTextView: UIViewRepresentable {
 
         /// Snapshot the freshly rendered page and animate its opacity from 0.1 to 1
         /// with an ease-out curve, mirroring Android's 240 ms fade-in.
+        /// An opaque paper backdrop covers the live text underneath; otherwise the
+        /// snapshot would fade over identical content and the transition would be invisible.
         private func playFadeInOverlay(on view: UIView, completion: @escaping () -> Void) {
             guard view.bounds.width > 0, view.bounds.height > 0 else { completion(); return }
             fadeOverlayView?.removeFromSuperview()
             fadeOverlayView = nil
+            let backdrops = UIView(frame: view.bounds)
+            backdrops.backgroundColor = parent.paperColor ?? parent.backgroundColor
+            backdrops.isOpaque = true
+            backdrops.isUserInteractionEnabled = false
+            backdrops.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             let snapshot: UIView
             if let rendered = view.snapshotView(afterScreenUpdates: true) {
                 snapshot = rendered
             } else {
                 let format = UIGraphicsImageRendererFormat(for: view.traitCollection)
-                format.opaque = false
+                format.opaque = true
                 let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
                     view.layer.render(in: context.cgContext)
                 }
-                let imageView = UIImageView(image: image)
-                imageView.frame = view.bounds
-                snapshot = imageView
+                snapshot = UIImageView(image: image)
             }
-            snapshot.frame = view.bounds
+            snapshot.frame = backdrops.bounds
             snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             snapshot.isUserInteractionEnabled = false
             snapshot.alpha = 0.1
-            view.addSubview(snapshot)
-            fadeOverlayView = snapshot
+            backdrops.addSubview(snapshot)
+            view.addSubview(backdrops)
+            fadeOverlayView = backdrops
             fadeAnimationGeneration &+= 1
             let generation = fadeAnimationGeneration
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 snapshot.alpha = 1
             } completion: { [weak self] _ in
-                snapshot.removeFromSuperview()
+                backdrops.removeFromSuperview()
                 guard let self, self.fadeAnimationGeneration == generation else { return }
                 self.fadeOverlayView = nil
                 completion()

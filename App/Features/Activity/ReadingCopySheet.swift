@@ -4,6 +4,7 @@ import SwiftUI
 /// uses only the reviewed data, including the user's exact removal choices.
 struct ReadingCopySheet: View {
     let book: Book
+    var onExported: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sources: SourceLibraryModel
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
@@ -258,6 +259,7 @@ struct ReadingCopySheet: View {
                 let file = try await composer.publish(preview, removing: toRemove, progress: report)
                 try Task.checkCancellation()
                 publication = file
+                onExported?()
                 self.preview = nil
             }
         } catch {

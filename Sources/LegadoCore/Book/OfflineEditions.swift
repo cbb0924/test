@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import ImageIO
 import Network
+import ZIPFoundation
 
 /// A directory refresh is only proof of new chapters if the previous directory
 /// is still its prefix. Redirects, an initial fetch, inserted chapters and
@@ -314,6 +315,90 @@ public actor OfflineEditions {
     public func stopAutomaticCaching(for id: String) {
         guard entries[id]?.checkpoint.automatic == true, entries[id]?.checkpoint.state == .waiting else { return }
         try? pause(id)
+    }
+
+    public func editionBook(id: String) throws -> Book? {
+        try open()
+        return entries[id]?.catalogue.book
+    }
+
+    /// Packs an offline comic edition into a CBZ archive with one folder per chapter.
+    public func exportComicArchive(id: String) throws -> URL {
+        try open()
+        guard let entry = entries[id] else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "找不到该离线下载记录。"])
+        }
+        let book = entry.catalogue.book
+        guard let source = sources[book.origin] else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "原书源已移除或未启用，无法导出漫画。"])
+        }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LegadoComicExport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let output = directory.appendingPathComponent(Self.exportFilename(book.name) + ".cbz")
+        let archive = try Archive(url: output, accessMode: .create)
+        let allowBareURLs = source.bookSourceType == 2
+            || source.ruleContent?.imageStyle?.uppercased() == "FULL"
+        var added = 0
+        for (chapterOrder, chapter) in entry.catalogue.chapters.enumerated() where !chapter.isVolume {
+            guard let page = try? files.content(book: id, chapter: chapter.url) else { continue }
+            let body = [page.content, source.bookSourceType == 0 ? page.supplementalContent : nil]
+                .compactMap { $0 }.joined(separator: "\n")
+            let base = URL(string: chapter.baseUrl.isEmpty ? chapter.url : chapter.baseUrl)
+            let blocks = ChapterImageParser().blocks(in: body, baseURL: base, allowBareURLs: allowBareURLs)
+            var imageIndex = 0
+            for block in blocks {
+                guard case .image(let address) = block.content else { continue }
+                let data: Data?
+                if address.lowercased().hasPrefix("data:image/") {
+                    data = Self.decodeInlineImage(address)
+                } else {
+                    let file = files.imageFile(address, book: book, chapter: chapter, source: source)
+                    data = try? Data(contentsOf: file, options: .mappedIfSafe)
+                }
+                guard let data, !data.isEmpty, Self.isImage(data) else { continue }
+                imageIndex += 1
+                added += 1
+                let name = String(format: "chapters/%03d/%03d.%@", chapterOrder + 1, imageIndex, Self.imageExtension(for: data))
+                try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count),
+                                     compressionMethod: .none) { position, size in
+                    let start = Int(position)
+                    return data.subdata(in: start..<min(start + size, data.count))
+                }
+            }
+        }
+        guard added > 0 else {
+            throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: "没有已缓存的漫画图片可导出。"])
+        }
+        return output
+    }
+
+    private static func decodeInlineImage(_ address: String) -> Data? {
+        guard let comma = address.firstIndex(of: ",") else { return nil }
+        let meta = address[address.index(address.startIndex, offsetBy: 5)..<comma].lowercased()
+        let payload = String(address[address.index(after: comma)...])
+        if meta.contains(";base64") {
+            return Data(base64Encoded: payload, options: .ignoreUnknownCharacters)
+        }
+        return payload.removingPercentEncoding.map { Data($0.utf8) }
+    }
+
+    private static func imageExtension(for data: Data) -> String {
+        if data.starts(with: [0xFF, 0xD8]) { return "jpg" }
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
+        if data.starts(with: [0x47, 0x49, 0x46]) { return "gif" }
+        if data.count > 12, data.prefix(4) == Data("RIFF".utf8), data.dropFirst(8).prefix(4) == Data("WEBP".utf8) {
+            return "webp"
+        }
+        if String(decoding: data.prefix(512), as: UTF8.self).lowercased().contains("<svg") { return "svg" }
+        return "jpg"
+    }
+
+    private static func exportFilename(_ title: String) -> String {
+        let unsafe = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))
+        let cleaned = title.components(separatedBy: unsafe).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        return cleaned.isEmpty ? "阅读漫画" : cleaned
     }
 
     public func pause(_ id: String) throws {

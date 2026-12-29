@@ -604,6 +604,13 @@ public struct JavaScriptRuleEvaluator: Sendable {
             })();
             """)
 
+        // A syntax or runtime error in the shared bootstrap would otherwise stay
+        // in exceptionMessage and be misreported as a jsLib or rule failure.
+        if let exceptionMessage {
+            throw RuleEngineError.malformedRule(rule: script, detail: "书源脚本环境初始化失败：\(exceptionMessage)")
+        }
+        context.exception = nil
+
         if let library = executionContext.source?.jsLib?.trimmingCharacters(in: .whitespacesAndNewlines),
            !library.isEmpty {
             guard library.utf8.count <= maximumLibraryLength else {
@@ -614,6 +621,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
             if let exceptionMessage {
                 throw RuleEngineError.malformedRule(rule: library, detail: "书源 jsLib 执行失败：\(exceptionMessage)")
             }
+            context.exception = nil
         }
 
         let evaluated = context.evaluateScript(script)
@@ -1433,7 +1441,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
                   xhr.getAllResponseHeaders = function () {
                     var lines = [];
                     for (var key in responseHeaders) lines.push(key + ': ' + responseHeaders[key]);
-                    return lines.join('\r\n');
+                    return lines.join('\\r\\n');
                   };
                   xhr.send = function (body) {
                     var raw = java.__directRequest(method, address, body == null ? null : String(body), headers, 30000) || {};

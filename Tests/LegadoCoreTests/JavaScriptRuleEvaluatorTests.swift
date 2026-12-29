@@ -487,6 +487,27 @@ struct JavaScriptRuleEvaluatorTests {
         #expect(calls[1].0.httpBody == nil)
         #expect(String(decoding: calls[2].0.httpBody ?? Data(), as: UTF8.self) == "raw=正文")
     }
+    @Test func runtimeBootstrapInitializesJavaHelpersAndXMLHttpRequest() throws {
+        let loader = JavaScriptDirectRequestMock()
+        let evaluator = JavaScriptRuleEvaluator(networkLoader: loader)
+        let script = #"""
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', 'https://direct.test/xhr', false);
+            xhr.send();
+            [
+              typeof java.getString,
+              typeof java.ajaxAll,
+              typeof java.connect,
+              typeof java.post,
+              xhr.status,
+              xhr.responseText,
+              xhr.getAllResponseHeaders()
+            ].join('|')
+            """#
+        let value = try evaluator.evaluate(script: script, result: .null, executionContext: .init())
+        #expect(value.value.stringValue == "function|function|function|function|302|reply-GET|X-Reply: direct")
+    }
+
     @Test func executesPureJavaScriptAndJSONPathPipeline() async throws {
         let engine = RuleEngine()
         let root = try JSONValue.decode(data: Data(#"{"id":42,"name":"测试"}"#.utf8))

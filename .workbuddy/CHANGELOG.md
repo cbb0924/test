@@ -2,6 +2,21 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（修复 JS 引导脚本语法错误导致书源大面积报错）
+
+- **类型**：缺陷修复 / 规则引擎 / 构建门禁
+- **根因**：`74a278b` 在 `JavaScriptRuleEvaluator` 非原始多行字符串中新增 `return lines.join('\r\n');`，Swift 把 `\r\n` 解析成真实换行写入 JS 单引号字符串，导致 `java` 兼容引导脚本语法错误（`SyntaxError: Unexpected EOF`）。该脚本每次规则求值都会执行，失败后异常残留到 `exceptionMessage`：带 jsLib 的书源报「书源 jsLib 执行失败：SyntaxError: Unexpected EOF」（如 LissAV），其余书源报 JavaScript/类型错误，且 `java.getString`/`java.ajaxAll`/`java.post`/`java.get` 等包装函数全部缺失。
+- **改动**：
+  1. 修正 XHR `getAllResponseHeaders` 中的换行为 `'\\r\\n'`，引导脚本恢复可解析。
+  2. 引导脚本执行后增加异常检查：初始化失败直接报「书源脚本环境初始化失败：…」并清理 `context.exception`，不再把引导错误误报成 jsLib/规则失败；jsLib 执行后同样清理异常状态。
+  3. 新增 `scripts/check_embedded_js.py`：按 Swift 字符串转义规则解码 `JavaScriptRuleEvaluator.swift`、`WebKitSourceExecutor.swift` 中的内嵌 JS 字面量并用 `node --check` 校验；接入 `Build IPA` 工作流构建前步骤，防止同类转义错误再次进入构建。
+  4. 新增单测 `runtimeBootstrapInitializesJavaHelpersAndXMLHttpRequest`，覆盖引导脚本加载、`java.getString/ajaxAll/connect/post` 与 `XMLHttpRequest.getAllResponseHeaders()`。
+- **关键文件**：
+  - `Sources/LegadoCore/RuleEngine/JavaScriptRuleEvaluator.swift`
+  - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`
+  - `scripts/check_embedded_js.py`、`.github/workflows/build-ipa.yml`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 全部通过（含故意还原错误时的回归捕获）；用解码后的真实脚本在 Node 中模拟完整初始化顺序（java 块、cookie、javaImporter 引导、source、infoMap、book、bindJSON）全部加载成功，LissAV 的 jsLib 与 `LS_base()` 返回 `https://lissav.sbs/asian/zh-CN`；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净。
+
 ## 2026-12-30（发现页置顶书源标签）
 
 - **类型**：功能 / 书源列表

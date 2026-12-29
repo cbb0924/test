@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check embedded JavaScript syntax
+        run: python3 scripts/check_embedded_js.py
+
       - name: Show Xcode version
         run: xcodebuild -version
 

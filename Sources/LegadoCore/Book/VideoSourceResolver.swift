@@ -81,12 +81,11 @@ public struct VideoSourceResolver: Sendable {
             candidate = String(text[..<separator.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             let tail = String(text[separator.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             extraHeaders.merge(Self.headers(fromJSON: tail)) { _, new in new }
-        } else if text.hasPrefix("{") {
-            let object = Self.jsonObject(from: text)
+        } else if text.hasPrefix("{"), let object = Self.jsonObject(from: text) {
             let urlKeys = ["url", "playUrl", "videoUrl", "video_url", "src", "m3u8", "link", "playURL"]
             if let value = urlKeys.lazy.compactMap({ object[$0] as? String }).first(where: { !$0.isEmpty }) {
                 candidate = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let nested = object["headers"] ?? object["header"] {
+                if let nested = (object["headers"] ?? object["header"]) {
                     extraHeaders.merge(Self.headers(fromJSONValue: nested)) { _, new in new }
                 }
             }

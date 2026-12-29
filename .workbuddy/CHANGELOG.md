@@ -16,6 +16,7 @@
   - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`
   - `scripts/check_embedded_js.py`、`.github/workflows/build-ipa.yml`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 全部通过（含故意还原错误时的回归捕获）；用解码后的真实脚本在 Node 中模拟完整初始化顺序（java 块、cookie、javaImporter 引导、source、infoMap、book、bindJSON）全部加载成功，LissAV 的 jsLib 与 `LS_base()` 返回 `https://lissav.sbs/asian/zh-CN`；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净。
+- **构建记录**：commit `2f77332`，GitHub Actions `Build IPA` [run #11](https://github.com/cbb0924/test/actions/runs/52576807970) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `740b0deb80ee36b414c5d8d0253e0d05e1ca0e63b44174528e5a4052b37096eb`）。
 
 ## 2026-12-30（发现页置顶书源标签）
 

@@ -10,5 +10,5 @@
   - `.workbuddy/RULES.md`：项目长期规则（分层规范、编译门禁、收尾流程、安卓参考项目、多模块架构约束）。
   - `.workbuddy/CHANGELOG.md`：本变动记录。
   - `scripts/ci_ipa.py`：等待 `Build IPA` 工作流并下载解压 `legado-unsigned-ipa` 产物的辅助脚本（不包含凭据）。
-- **验证**：`python -m py_compile scripts/ci_ipa.py`；GitHub Actions `Build IPA` 工作流构建见下方构建记录。
-- **构建记录**：待本次提交推送后补充（运行链接与 IPA 产物路径）。
+- **验证**：`python -m py_compile scripts/ci_ipa.py`；`python scripts/ci_ipa.py --info-only` 查询工作流正常。
+- **构建记录**：commit `39b16fb`，GitHub Actions `Build IPA` [run #5](https://github.com/cbb0924/test/actions/runs/52514641374) 结论 `success`；产物已下载到 `artifacts/legado-unsigned.ipa`（SHA256 `e9f5e4cd45cf6acca0a7739ea2cde1b7adb4f6371f2327bd8d8cdfeac27353af`）。

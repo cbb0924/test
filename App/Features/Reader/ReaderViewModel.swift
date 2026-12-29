@@ -311,6 +311,8 @@ final class ReaderViewModel: ObservableObject {
     private var continuationOriginal: ReaderChapterInput?
     private(set) var hasImageContent = false
     var imageSource: BookSource { source ?? BookSource(bookSourceUrl: book.origin, bookSourceName: book.originName) }
+    /// The real source used to fetch this book, nil for local books or offline copies without a live source.
+    var cacheableSource: BookSource? { source }
 
     private func updateImageBlocks() {
         hasImageContent = false

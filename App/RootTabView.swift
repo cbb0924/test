@@ -264,47 +264,41 @@ private struct BookshelfView: View {
     @State private var showsLocalImporter = false
     @State private var pendingLocalFiles: [LocalBookImportFile] = []
     @State private var selectedGroupID: Int64?
-    @State private var smartFilter = BookshelfSmartFilter.all
     @State private var editingRemark: Book?
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
-    @State private var warmedReader: ReaderViewModel?
     @State private var readerDestination: ShelfReaderDestination?
 
     private struct ShelfReaderDestination {
         let book: Book
         let source: BookSource?
-        let warmedReader: ReaderViewModel?
     }
     @State private var showsGroupManager = false
     @State private var showsBookOrder = false
     @AppStorage("bookshelfLayout") private var bookshelfLayout = BookshelfGridLayout.automatic
     @AppStorage("bookshelfSort") private var bookshelfSort = 0
-    @AppStorage("showBookshelfSmartFilters") private var showSmartFilters = true
     @AppStorage("showBookshelfUnreadCount") private var showUnreadCount = false
 
     private var shelfGroups: [BookGroup] {
-        var groups = library.visibleGroups
+        let groups = library.visibleGroups
+        let all = library.groups.first { $0.id == BookGroup.idAll }
+        // Respect a hidden system "全部" group; only fall back to it when nothing else is visible.
+        if let all, !all.show {
+            return groups.isEmpty ? [all] : groups
+        }
+        if let all, groups.contains(where: { $0.id == BookGroup.idAll }) { return groups }
         // An imported shelf may only contain custom groups. Keep the system
         // "All" destination reachable without writing anything to the group store.
-        if !groups.contains(where: { $0.id == BookGroup.idAll }) {
-            let all = library.groups.first { $0.id == BookGroup.idAll }
-            if all?.show == false, !groups.isEmpty, selectedGroupID != BookGroup.idAll { return groups }
-            groups.insert(all ?? BookGroup(groupId: BookGroup.idAll, groupName: "全部"), at: 0)
+        if groups.isEmpty {
+            return [all ?? BookGroup(groupId: BookGroup.idAll, groupName: "全部")]
         }
-        return groups
+        return [all ?? BookGroup(groupId: BookGroup.idAll, groupName: "全部")] + groups
     }
 
     var body: some View {
         let groups = shelfGroups
         let currentGroup = groups.first { $0.id == (selectedGroupID ?? BookGroup.idAll) } ?? groups[0]
-        let filter = showSmartFilters ? smartFilter : .all
-        let counts = showSmartFilters ? library.smartFilterCounts(in: currentGroup) : [:]
-        let books = library.books(in: currentGroup, smartFilter: filter, defaultSort: bookshelfSort)
-        let groupCount = counts[.all] ?? books.count
-        let recent = filter == .all ? books.lazy.filter(BookReadingPresentation.hasStarted)
-            .max { $0.durChapterTime < $1.durChapterTime } : nil
-        let recentSource = recent.flatMap { sources.source(id: $0.origin) }
-        let bookToWarm = readerDestination == nil && recentSource != nil ? recent : nil
+        let books = library.books(in: currentGroup, defaultSort: bookshelfSort)
+        let groupCount = books.count
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 0) {
@@ -315,41 +309,18 @@ private struct BookshelfView: View {
                         .accessibilityLabel("搜索")
                         bookshelfMenu(group: currentGroup, bookCount: groupCount)
                     }
-                    if !library.books.isEmpty {
-                        if groups.count > 1 {
-                            bookshelfGroups(groups, selected: currentGroup.id)
-                                .padding(.bottom, showSmartFilters ? 10 : 24)
-                        }
-                        if showSmartFilters {
-                            ScrollViewReader { reader in
-                                smartFilterBar(counts: counts)
-                                    .onChange(of: smartFilter) { reader.scrollTo($0.id) }
-                            }
-                            .padding(.bottom, 18)
-                        }
+                    if !library.books.isEmpty, groups.count > 1 {
+                        bookshelfGroups(groups, selected: currentGroup.id)
+                            .padding(.bottom, 24)
                     }
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if library.books.isEmpty {
                             EmptyBookshelfHero { showsLocalImporter = true }
                                 .padding(.top, min(80, max(24, geometry.size.height * 0.075)))
                         } else if books.isEmpty {
-                            emptySelection(filter: filter, groupIsEmpty: groupCount == 0)
+                            emptySelection(groupIsEmpty: true)
                         } else {
-                            if let book = recent {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text("继续阅读")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    Button { open(book) } label: {
-                                        ContinueReadingCard(book: book, source: sources.source(id: book.origin))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("继续阅读，\(book.name)，\(BookReadingPresentation.position(book))")
-                                    .accessibilityIdentifier("bookshelf.continue")
-                                }
-                                .padding(.bottom, 30)
-                            }
-                            bookshelfSummary(group: currentGroup, filter: filter, count: books.count)
+                            bookshelfSummary(group: currentGroup, count: books.count)
                             if bookshelfLayout.hasPrefix("grid") {
                                 let width = geometry.size.width - geometry.safeAreaInsets.leading - geometry.safeAreaInsets.trailing
                                 LazyVGrid(columns: gridColumns(width: width), alignment: .leading, spacing: 24) {
@@ -378,6 +349,14 @@ private struct BookshelfView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 30)
+                    .onEnded { value in
+                        guard groups.count > 1,
+                              let index = groups.firstIndex(where: { $0.id == currentGroup.id }) else { return }
+                        switchShelfGroup(by: value.translation, from: index, in: groups)
+                    }
+            )
         }
         .background(ReadingTheme.canvas)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -390,23 +369,15 @@ private struct BookshelfView: View {
             get: { readerDestination != nil }, set: { if !$0 { readerDestination = nil } }
         )) {
             if let destination = readerDestination {
-                BookshelfBookDestination(book: destination.book, source: destination.source,
-                                         warmedReader: destination.warmedReader)
+                BookshelfBookDestination(book: destination.book, source: destination.source)
                     .id(destination.book.id)
             }
         }
-        .onDisappear { warmedReader = nil }
-        .onChange(of: showSmartFilters) { if !$0 { smartFilter = .all } }
-        .onChange(of: library.books.isEmpty) { if $0 { smartFilter = .all } }
-        .task(id: bookToWarm) {
-            warmedReader = nil
-            guard let book = bookToWarm, book.origin != "local", let source = recentSource,
-                  !ProcessInfo.processInfo.arguments.contains("-uiDemo") else { return }
-            let chapters = await library.updateCoordinator.storedChapters(bookURL: book.bookUrl)
-            guard !Task.isCancelled, let restored = BookshelfReadViewModel.restoredBook(book, chapters: chapters) else { return }
-            let reader = await ReaderViewModel.cachedOpening(book: restored, chapters: chapters, source: source,
-                                                             rules: replaceRules.rules, speculative: true)
-            if !Task.isCancelled, reader.hasLoadedCurrentChapter { warmedReader = reader }
+        .onChange(of: library.groups) { _ in
+            let visible = shelfGroups
+            if let selectedGroupID, !visible.contains(where: { $0.id == selectedGroupID }) {
+                self.selectedGroupID = visible.first?.id
+            }
         }
         .refreshable {
             guard currentGroup.enableRefresh else { return }
@@ -463,50 +434,24 @@ private struct BookshelfView: View {
     }
 
     private func open(_ book: Book) {
-        readerDestination = ShelfReaderDestination(book: book, source: sources.source(id: book.origin),
-                                                  warmedReader: warmedReader?.book.id == book.id ? warmedReader : nil)
+        readerDestination = ShelfReaderDestination(book: book, source: sources.source(id: book.origin))
     }
 
-    private func smartFilterBar(counts: [BookshelfSmartFilter: Int]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(BookshelfSmartFilter.allCases) { filter in
-                    let count = counts[filter, default: 0]
-                    if filter == .all || count > 0 {
-                        let selected = smartFilter == filter
-                        Button { smartFilter = filter } label: {
-                            HStack(spacing: 6) {
-                                Text(filter.rawValue).font(.subheadline.weight(.medium))
-                                Text("\(count)").font(.caption.monospacedDigit())
-                                    .foregroundStyle(selected ? ReadingTheme.onAccent : .secondary)
-                            }
-                            .foregroundStyle(selected ? ReadingTheme.onAccent : ReadingTheme.ink)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(selected ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas, in: Capsule())
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(filter.rawValue)，\(count) 本")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("bookshelf.filter.\(filter)")
-                    }
-                }
-            }
-            .padding(.horizontal, BookshelfGridLayout.horizontalPadding)
-        }
+    /// Horizontal swipe across the shelf pages to the previous/next visible group.
+    private func switchShelfGroup(by translation: CGSize, from index: Int, in groups: [BookGroup]) {
+        guard abs(translation.width) > abs(translation.height) * 1.5,
+              abs(translation.width) > 60 else { return }
+        let target = translation.width < 0 ? index + 1 : index - 1
+        guard groups.indices.contains(target), groups[target].id != groups[index].id else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { selectedGroupID = groups[target].id }
     }
 
-    private func emptySelection(filter: BookshelfSmartFilter, groupIsEmpty: Bool) -> some View {
+    private func emptySelection(groupIsEmpty: Bool) -> some View {
         ReadingUnavailableView {
             Label(groupIsEmpty ? "这个分组还没有书" : "没有符合条件的书", systemImage: "books.vertical")
-        } description: {
-            if !groupIsEmpty { Text("当前分组中没有“\(filter.rawValue)”的书。") }
         } actions: {
             Button("查看全部") {
-                smartFilter = .all
-                if groupIsEmpty { selectedGroupID = BookGroup.idAll }
+                selectedGroupID = shelfGroups.first(where: { $0.id == BookGroup.idAll })?.id ?? shelfGroups.first?.id
             }
             .readingSecondaryButtonStyle()
             .accessibilityIdentifier("bookshelf.showAll")
@@ -514,11 +459,11 @@ private struct BookshelfView: View {
         .padding(.vertical, 32)
     }
 
-    private func bookshelfSummary(group: BookGroup, filter: BookshelfSmartFilter, count: Int) -> some View {
+    private func bookshelfSummary(group: BookGroup, count: Int) -> some View {
         let title = group.id == BookGroup.idAll ? "全部书籍" : group.groupName
         return HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(filter == .all ? title : filter.rawValue)
+                Text(title)
                     .font(.title3.bold())
                     .accessibilityAddTraits(.isHeader)
                 Text("\(count)本")
@@ -562,8 +507,6 @@ private struct BookshelfView: View {
                 Button("整书离线", systemImage: "arrow.down.circle") { shelfTool = .downloads }
                 Button("本地书", systemImage: "plus") { showsLocalImporter = true }
                 Button("书架分组", systemImage: "rectangle.3.group") { showsGroupManager = true }
-                Toggle("显示智能筛选", isOn: $showSmartFilters)
-                    .accessibilityIdentifier("bookshelf.showSmartFilters")
                 Toggle("显示未读章节数", isOn: $showUnreadCount)
                     .accessibilityIdentifier("bookshelf.showUnreadCount")
                 Menu("本分组设置", systemImage: "slider.horizontal.3") {
@@ -622,6 +565,7 @@ private struct BookshelfView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
         }
+        .animation(.easeInOut(duration: 0.2), value: selected)
     }
 
     private func gridColumns(width: CGFloat) -> [GridItem] {
@@ -821,13 +765,12 @@ private struct BookshelfBookDestination: View {
     @EnvironmentObject private var library: BookLibraryModel
     let book: Book
     let source: BookSource?
-    let warmedReader: ReaderViewModel?
 
     var body: some View {
         if ProcessInfo.processInfo.arguments.contains("-uiDemo"), book.origin != "local" {
             ReaderView(demoBook: book, chapters: DemoContent.readerChapters, initialIndex: 0, content: DemoContent.readerText)
         } else {
-            BookshelfReadView(book: book, source: source, coordinator: library.updateCoordinator, warmedReader: warmedReader)
+            BookshelfReadView(book: book, source: source, coordinator: library.updateCoordinator)
         }
     }
 }
@@ -889,51 +832,41 @@ private struct BookGroupManagerView: View {
     @State private var editingGroup: BookGroup?
     @State private var editingName = ""
 
+    /// Every movable group: the system "全部" group first plus all custom groups in user order.
+    private var managedGroups: [BookGroup] {
+        library.groups
+            .filter { $0.groupId == BookGroup.idAll || $0.groupId > 0 }
+            .sorted { $0.order == $1.order ? $0.groupId < $1.groupId : $0.order < $1.order }
+    }
+
     private var customGroups: [BookGroup] {
-        library.groups.filter { $0.groupId > 0 }.sorted { $0.order < $1.order }
+        managedGroups.filter { $0.groupId > 0 }
     }
 
     var body: some View {
         ReadingNavigationStack {
             List {
                 Section {
-                    HStack {
-                        Text("全部")
-                        Spacer()
-                        Text("系统分组").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Section("自定义分组") {
-                    ForEach(customGroups) { group in
-                        HStack {
-                            Toggle(isOn: Binding(
-                                get: { group.show },
-                                set: { visible in Task { await library.setGroupVisible(group, visible: visible) } }
-                            )) {
-                                Text(group.groupName)
-                            }
-                            Button {
-                                editingGroup = group
-                                editingName = group.groupName
-                            } label: {
-                                Image(systemName: "pencil")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                        .swipeActions {
-                            Button("删除", role: .destructive) {
-                                Task { await library.deleteGroup(group) }
-                            }
-                        }
+                    ForEach(managedGroups) { group in
+                        groupRow(group)
                     }
                     .onMove { offsets, destination in
                         Task { await library.moveGroups(from: offsets, to: destination) }
                     }
+                } header: {
+                    Text("分组列表")
+                } footer: {
+                    Text("可拖动调整顺序、关闭开关隐藏分组；“全部”为系统分组，不能删除。")
                 }
             }
             .overlay {
                 if customGroups.isEmpty {
-                    ReadingUnavailableView("没有自定义分组", systemImage: "rectangle.3.group", description: Text("点右上角加号新建分组。"))
+                    VStack {
+                        Spacer()
+                        Text("点右上角加号新建自定义分组。").font(.footnote).foregroundStyle(.secondary)
+                        Spacer().frame(height: 120)
+                    }
+                    .allowsHitTesting(false)
                 }
             }
             .navigationTitle("书架分组")
@@ -968,6 +901,57 @@ private struct BookGroupManagerView: View {
                 }
             )
         }
+    }
+
+    @ViewBuilder
+    private func groupRow(_ group: BookGroup) -> some View {
+        let isSystem = group.groupId == BookGroup.idAll
+        HStack(spacing: 10) {
+            Toggle(isOn: Binding(
+                get: { group.show },
+                set: { visible in Task { await library.setGroupVisible(group, visible: visible) } }
+            )) {
+                HStack(spacing: 6) {
+                    Text(group.groupName)
+                    GroupTag(title: isSystem ? "系统" : "自定义", isSystem: isSystem)
+                }
+            }
+            if !isSystem {
+                Button {
+                    editingGroup = group
+                    editingName = group.groupName
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isSystem {
+                Button("删除", role: .destructive) {
+                    Task { await library.deleteGroup(group) }
+                }
+            }
+        }
+    }
+}
+
+/// Small capsule tag that tells the system "全部" group apart from user-created groups.
+private struct GroupTag: View {
+    let title: String
+    let isSystem: Bool
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(isSystem ? ReadingTheme.accent : .secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                (isSystem ? ReadingTheme.accent.opacity(0.14) : Color.secondary.opacity(0.12)),
+                in: Capsule()
+            )
+            .accessibilityLabel(isSystem ? "系统分组" : "自定义分组")
     }
 }
 

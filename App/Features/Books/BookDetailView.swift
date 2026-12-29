@@ -17,6 +17,7 @@ struct BookDetailView: View {
     @State private var openedReader: ReaderViewModel?
     @State private var opening: Task<Void, Never>?
     @State private var saveErrorMessage: String?
+    @State private var selectedGroupIDs: Set<Int64> = []
 
     init(searchBook: SearchBook, source: BookSource) {
         _model = StateObject(wrappedValue: BookDetailViewModel(searchBook: searchBook, source: source))
@@ -35,6 +36,8 @@ struct BookDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 hero
+                Divider()
+                groupSelectorCard
                 Divider()
                 if let shelfBook, let remark = shelfBook.displayRemark {
                     BookRemarkCard(remark: remark) { editingRemark = shelfBook }
@@ -101,8 +104,16 @@ struct BookDetailView: View {
         }
         .task { await model.load(in: library, sources: sourceLibrary.sources) }
         .onAppear {
+            syncSelectedGroups()
             if model.state != .idle { refreshAfterReading() }
         }
+        .onChange(of: shelfBook?.group) { mask in
+            if let mask { selectedGroupIDs = Self.groupIDs(from: mask, in: customGroups) }
+        }
+        .onChange(of: library.groups) { _ in
+            if let mask = shelfBook?.group { selectedGroupIDs = Self.groupIDs(from: mask, in: customGroups) }
+        }
+        .onChange(of: model.book.bookUrl) { _ in syncSelectedGroups() }
         .onChange(of: openedReader != nil) { isOpen in
             if !isOpen { refreshAfterReading() }
         }
@@ -287,10 +298,91 @@ struct BookDetailView: View {
         }
     }
 
+    private var customGroups: [BookGroup] {
+        library.groups
+            .filter { $0.groupId > 0 }
+            .sorted { $0.order == $1.order ? $0.groupId < $1.groupId : $0.order < $1.order }
+    }
+
+    private static func groupIDs(from mask: Int64, in groups: [BookGroup]) -> Set<Int64> {
+        Set(groups.filter { (mask & $0.groupId) != 0 }.map(\.groupId))
+    }
+
+    private func syncSelectedGroups() {
+        guard let stored = library.books.first(where: { $0.bookUrl == model.book.bookUrl }) else {
+            selectedGroupIDs = []
+            return
+        }
+        selectedGroupIDs = Self.groupIDs(from: stored.group, in: customGroups)
+    }
+
+    /// Lets the user pick which shelf groups display this book. Works both for books
+    /// already on the shelf (saved immediately) and before adding (applied on 加入书架).
+    private var groupSelectorCard: some View {
+        let shelfBook = library.books.first { $0.bookUrl == model.book.bookUrl }
+        return ReadingCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("分组").font(.headline)
+                    Spacer()
+                    if shelfBook == nil, !selectedGroupIDs.isEmpty {
+                        Text("加入书架后生效").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if customGroups.isEmpty {
+                    Text("还没有自定义分组，可在书架右上角「书架分组」里新建。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(customGroups) { group in
+                                let selected = selectedGroupIDs.contains(group.groupId)
+                                Button {
+                                    toggleGroup(group, shelfBook: shelfBook)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if selected {
+                                            Image(systemName: "checkmark").font(.caption2.weight(.bold))
+                                        }
+                                        Text(group.groupName).font(.subheadline.weight(.medium)).lineLimit(1)
+                                    }
+                                    .foregroundStyle(selected ? ReadingTheme.onAccent : Color.primary)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 36)
+                                    .background(selected ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas, in: Capsule())
+                                    .overlay {
+                                        Capsule().strokeBorder(selected ? Color.clear : ReadingTheme.separator, lineWidth: 0.5)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("分组 \(group.groupName)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func toggleGroup(_ group: BookGroup, shelfBook: Book?) {
+        if selectedGroupIDs.contains(group.groupId) {
+            selectedGroupIDs.remove(group.groupId)
+        } else {
+            selectedGroupIDs.insert(group.groupId)
+        }
+        guard let shelfBook else { return }
+        let ids = selectedGroupIDs
+        Task { await library.setBook(shelfBook, groupIDs: ids) }
+    }
+
     private func saveCurrentBook() async {
         let saved = await library.addOrUpdate(model.book, chapters: model.chapters)
         if saved, let stored = library.books.first(where: { $0.bookUrl == model.book.bookUrl }) {
             model.restoreReadingProgress(from: stored)
+            if !selectedGroupIDs.isEmpty {
+                await library.setBook(stored, groupIDs: selectedGroupIDs)
+            }
         } else if !saved {
             saveErrorMessage = library.errorMessage ?? "无法加入书架，请稍后重试。"
             library.clearError()

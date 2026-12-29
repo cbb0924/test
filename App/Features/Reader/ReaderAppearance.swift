@@ -243,7 +243,7 @@ final class ReaderBackgroundStore: ObservableObject {
         "footerPaddingLeft": 0...100, "footerPaddingRight": 0...100, "footerPaddingTop": 0...100, "footerPaddingBottom": 0...100
     ]
     private static let integerRanges: [String: ClosedRange<Int>] = [
-        "textBold": 0...2, "titleMode": 0...2, "underlineMode": 0...2, "pageAnim": 0...4,
+        "textBold": 0...2, "titleMode": 0...2, "underlineMode": 0...2, "pageAnim": 0...5,
         "headerMode": 0...2, "footerMode": 0...1, "tipHeaderLeft": 0...11, "tipHeaderMiddle": 0...11,
         "tipHeaderRight": 0...11, "tipFooterLeft": 0...11, "tipFooterMiddle": 0...11, "tipFooterRight": 0...11
     ]

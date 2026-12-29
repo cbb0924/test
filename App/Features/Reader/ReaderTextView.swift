@@ -571,6 +571,11 @@ struct ReaderTextView: UIViewRepresentable {
         private var queuedTurns: [(direction: Int, touchHeight: CGFloat, speed: Double)] = []
         private var deferredTurnMetrics: (current: Int, total: Int)?
         private var deferredTurnPosition: (position: Int, pageChanged: Bool)?
+        // Fade (淡入) page turn: jump to the target page, then let the new page
+        // fade in from near-transparent without any displacement.
+        private var pendingFadeChapter: Int?
+        private var fadeOverlayView: UIView?
+        private var fadeAnimationGeneration = 0
 
         var pendingTurnCount: Int { queuedTurns.count }
         private var cachedPaperBackdrop: (imageID: ObjectIdentifier, canvasSize: CGSize, paperRect: CGRect, scale: CGFloat, image: UIImage)?
@@ -1367,6 +1372,9 @@ struct ReaderTextView: UIViewRepresentable {
             let (minimum, maximum) = scrollLimits(for: view)
             if (direction < 0 && view.contentOffset.y <= minimum + 0.5) ||
                 (direction > 0 && view.contentOffset.y >= maximum - 0.5) {
+                if usesFadeTurn, let index = parent.adjacentChapterIndex(direction) {
+                    pendingFadeChapter = index
+                }
                 if parent.turnStyle != nil, let index = parent.adjacentChapterIndex(direction) {
                     let pages = pages(in: view)
                     if !pages.isEmpty {
@@ -1383,6 +1391,10 @@ struct ReaderTextView: UIViewRepresentable {
                     settleTurn(commit: true, velocity: 0, speedMultiplier: speed)
                     return
                 }
+            }
+            if usesFadeTurn {
+                fadeToPage(in: view, offset: CGPoint(x: 0, y: nextPageOffset(in: view, direction: direction)))
+                return
             }
             let target = CGPoint(x: 0, y: nextPageOffset(in: view, direction: direction))
             let animated = !parent.isEInkMode && parent.pageAnimation != 4 && parent.turnStyle == nil
@@ -1439,7 +1451,66 @@ struct ReaderTextView: UIViewRepresentable {
             parent.confinesTurnToReader || parent.turnStyle == .slide
         }
 
+        /// Fade page turn (Legado pageAnim = 5): cross-fades only the new page,
+        /// matching the Android FadePageDelegate behaviour (no horizontal offset).
+        private var usesFadeTurn: Bool {
+            !parent.isEInkMode && parent.pageAnimation == 5 && parent.turnStyle == nil
+        }
+
+        private func fadeToPage(in view: UITextView, offset: CGPoint) {
+            guard !isTurningPage else { return }
+            layoutAnchor = nil
+            isTurningPage = true
+            view.setContentOffset(offset, animated: false)
+            view.layoutIfNeeded()
+            playFadeInOverlay(on: view) { [weak self] in self?.isTurningPage = false }
+        }
+
+        /// Snapshot the freshly rendered page and animate its opacity from 0.1 to 1
+        /// with an ease-out curve, mirroring Android's 240 ms fade-in.
+        private func playFadeInOverlay(on view: UIView, completion: @escaping () -> Void) {
+            guard view.bounds.width > 0, view.bounds.height > 0 else { completion(); return }
+            fadeOverlayView?.removeFromSuperview()
+            fadeOverlayView = nil
+            let snapshot: UIView
+            if let rendered = view.snapshotView(afterScreenUpdates: true) {
+                snapshot = rendered
+            } else {
+                let imageView = UIImageView(image: view.snapshot())
+                imageView.frame = view.bounds
+                snapshot = imageView
+            }
+            snapshot.frame = view.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            snapshot.isUserInteractionEnabled = false
+            snapshot.alpha = 0.1
+            view.addSubview(snapshot)
+            fadeOverlayView = snapshot
+            fadeAnimationGeneration &+= 1
+            let generation = fadeAnimationGeneration
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                snapshot.alpha = 1
+            } completion: { [weak self] _ in
+                snapshot.removeFromSuperview()
+                guard let self, self.fadeAnimationGeneration == generation else { return }
+                self.fadeOverlayView = nil
+                completion()
+            }
+        }
+
         func animateLoadedChapter(in view: UITextView) {
+            if let fadeChapter = pendingFadeChapter {
+                pendingFadeChapter = nil
+                if usesFadeTurn, fadeChapter == parent.chapterIndex {
+                    chapterTurn = nil
+                    isTurningPage = true
+                    DispatchQueue.main.async { [weak self, weak view] in
+                        guard let self, let view else { return }
+                        self.playFadeInOverlay(on: view) { [weak self] in self?.isTurningPage = false }
+                    }
+                    return
+                }
+            }
             guard let pending = chapterTurn else { return }
             chapterTurn = nil
             guard let style = parent.turnStyle, pending.index == parent.chapterIndex,
@@ -1655,6 +1726,11 @@ struct ReaderTextView: UIViewRepresentable {
             turnTextFrame = nil
             turnOffset = nil
             panDirection = nil
+            pendingFadeChapter = nil
+            fadeAnimationGeneration &+= 1
+            fadeOverlayView?.removeFromSuperview()
+            fadeOverlayView = nil
+            isTurningPage = false
             if discardDeferred {
                 deferredTurnMetrics = nil
                 deferredTurnPosition = nil

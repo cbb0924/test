@@ -2,6 +2,7 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import LegadoCore
 
 struct ReaderView: View {
     @AppStorage(EPUBReadingMode.preferenceKey) private var defaultEPUBMode = EPUBReadingMode.original
@@ -81,6 +82,7 @@ struct ReaderView: View {
     @State private var cardAction: Task<Void, Never>?
     @State private var chapterCommentsTarget: ReaderChapterCommentsTarget?
     @State private var illustrationChapter: BookChapter?
+    @State private var readerCacheNotice: String?
     @State private var isAutoReading = false
     @State private var showsReaderMenu = false
     @State private var followsSystemBrightness = true
@@ -427,6 +429,14 @@ struct ReaderView: View {
                 Button("好", role: .cancel) {}
             } message: { error in
                 Text(error)
+            }
+            .alert("缓存章节", isPresented: Binding(
+                get: { readerCacheNotice != nil },
+                set: { if !$0 { readerCacheNotice = nil } }
+            )) {
+                Button("好", role: .cancel) { readerCacheNotice = nil }
+            } message: {
+                Text(readerCacheNotice ?? "")
             }
     }
 
@@ -1903,6 +1913,13 @@ struct ReaderView: View {
 
     private var readerMoreMenu: some View {
         Menu {
+            if book.origin != "local", model.cacheableSource != nil, !model.isOfflineCopy, !model.chapters.isEmpty {
+                Button("缓存全部章节", systemImage: "arrow.down.circle") {
+                    showsReaderMenu = false
+                    cacheWholeBook()
+                }
+                .accessibilityIdentifier("reader.cacheAll")
+            }
             if model.commentsTarget(at: model.currentIndex) != nil {
                 Button("本章评论", systemImage: "text.bubble") {
                     openChapterComments(at: model.currentIndex)
@@ -1982,6 +1999,22 @@ struct ReaderView: View {
         }
         .buttonStyle(ReaderTactileButtonStyle())
         .accessibilityLabel("更多")
+    }
+
+    /// Queue every chapter (including comic images) for offline caching through the shared
+    /// OfflineEditions pipeline. Progress can be reviewed in "整书离线".
+    private func cacheWholeBook() {
+        guard let source = model.cacheableSource, book.origin != "local" else { return }
+        let targetBook = model.book
+        let chapters = model.chapters
+        Task {
+            do {
+                try await OfflineEditions.shared.enqueue(book: targetBook, chapters: chapters, source: source, scope: .wholeBook)
+                readerCacheNotice = "已开始缓存全部章节（共 \(chapters.filter { !$0.isVolume }.count) 章），可在「我的 → 其他设置 → 整书离线」查看进度。"
+            } catch {
+                readerCacheNotice = "缓存启动失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     private var speakingRole: DialogueScript.Role {
@@ -3573,7 +3606,8 @@ struct ReaderView: View {
         (1, "滑动", "rectangle.portrait.and.arrow.right"),
         (2, "仿真", "book.closed"),
         (3, "滚动", "arrow.up.and.down"),
-        (4, "无动画", "rectangle")
+        (4, "无动画", "rectangle"),
+        (5, "淡入", "square.on.square")
     ]
 
     private static let readerTipChoices: [(Int, String)] = [

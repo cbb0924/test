@@ -910,7 +910,7 @@ final class BookLibraryModel: ObservableObject {
             errorMessage = "自定义分组已达到上限（63 个），请先删除不再使用的分组。"
             return
         }
-        await persistGroups(groups + [.init(groupId: nextID, groupName: name, order: groups.count)])
+        await persistGroups(groups + [.init(groupId: nextID, groupName: name, order: (groups.map(\.order).max() ?? 0) + 1)])
     }
 
     func renameGroup(_ group: BookGroup, name: String) async {
@@ -929,13 +929,16 @@ final class BookLibraryModel: ObservableObject {
     }
 
     func moveGroups(from offsets: IndexSet, to destination: Int) async {
-        var editable = groups.filter { $0.groupId > 0 }.sorted { $0.order < $1.order }
+        // The system "全部" group participates in ordering (it just cannot be deleted).
+        var editable = groups
+            .filter { $0.groupId == BookGroup.idAll || $0.groupId > 0 }
+            .sorted { $0.order == $1.order ? $0.groupId < $1.groupId : $0.order < $1.order }
         guard !offsets.isEmpty, offsets.allSatisfy(editable.indices.contains), (0...editable.count).contains(destination) else { return }
         editable.move(fromOffsets: offsets, toOffset: destination)
         var updated = groups
         for (order, group) in editable.enumerated() {
             if let index = updated.firstIndex(where: { $0.id == group.id }) {
-                updated[index].order = order + 1
+                updated[index].order = order
             }
         }
         await persistGroups(updated)

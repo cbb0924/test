@@ -1476,7 +1476,12 @@ struct ReaderTextView: UIViewRepresentable {
             if let rendered = view.snapshotView(afterScreenUpdates: true) {
                 snapshot = rendered
             } else {
-                let imageView = UIImageView(image: view.snapshot())
+                let format = UIGraphicsImageRendererFormat(for: view.traitCollection)
+                format.opaque = false
+                let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
+                    view.layer.render(in: context.cgContext)
+                }
+                let imageView = UIImageView(image: image)
                 imageView.frame = view.bounds
                 snapshot = imageView
             }

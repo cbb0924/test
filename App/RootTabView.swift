@@ -449,6 +449,8 @@ private struct BookshelfView: View {
     private func emptySelection(groupIsEmpty: Bool) -> some View {
         ReadingUnavailableView {
             Label(groupIsEmpty ? "这个分组还没有书" : "没有符合条件的书", systemImage: "books.vertical")
+        } description: {
+            Text(groupIsEmpty ? "可在书架右上角选择其他分组，或把书籍加入这个分组。" : "")
         } actions: {
             Button("查看全部") {
                 selectedGroupID = shelfGroups.first(where: { $0.id == BookGroup.idAll })?.id ?? shelfGroups.first?.id

@@ -255,17 +255,9 @@ struct ReaderMenuDismissShape: Shape {
 
     static func restoreApplicationDefault() { apply("0") }
 
-    /// Video pages may rotate freely regardless of the reader's text orientation setting.
+    /// Video pages open in portrait and only enter landscape fullscreen when the user taps the rotate button.
     static func beginVideoOrientation() {
-        supportedOrientations = .allButUpsideDown
-        guard let scene = activeScene else { return }
-        if #available(iOS 16.0, *) {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
-            scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
-        } else {
-            UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
-        }
+        apply("1")
     }
 
     static func toggleVideoOrientation(landscape: Bool) {

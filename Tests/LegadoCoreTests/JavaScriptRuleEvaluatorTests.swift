@@ -167,6 +167,30 @@ struct JavaScriptRuleEvaluatorTests {
         ].joined(separator: "|"))
     }
 
+    @Test func supportsBigIntegerHutoolAndroidTextAndEvalScripts() throws {
+        let script = #"""
+            var bi = new Packages.java.math.BigInteger('ff', 16).add(new Packages.java.math.BigInteger('1'));
+            var md5 = String(Packages.cn.hutool.crypto.digest.DigestUtil.md5Hex('abc'));
+            var decoded = Packages.android.util.Base64.decode('aGVsbG8=', 0);
+            var text = String(new Packages.java.lang.String(decoded, 'UTF-8'));
+            var items = new Packages.java.util.ArrayList();
+            items.add('a'); items.add('b'); items.add('c');
+            var sub = items.subList(1, 3); sub.clear();
+            eval('var evalValue = 2 + 3;');
+            [
+              bi.toString(),
+              new Packages.java.math.BigInteger('256').toString(16),
+              md5,
+              Packages.android.text.TextUtils.isEmpty('') ? 'empty' : 'no',
+              text,
+              String(items.size()),
+              String(evalValue)
+            ].join('|')
+            """#
+        let value = try JavaScriptRuleEvaluator().evaluate(script: script, result: .null, executionContext: .init())
+        #expect(value.value.stringValue == "256|100|900150983cd24fb0d6963f7d28e17f72|empty|hello|1|5")
+    }
+
     @Test func javaCipherRejectsInvalidInputsAndUnsupportedPackageImports() throws {
         for script in [
             "var i = new JavaImporter(); i.importPackage(Packages.java.io);",

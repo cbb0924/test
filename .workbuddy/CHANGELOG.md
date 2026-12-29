@@ -2,6 +2,22 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（视频全屏播放体验 + 书源脚本兼容层补全）
+
+- **类型**：体验修复 / 规则引擎 / 书源兼容
+- **改动摘要**：
+  1. 视频页默认竖屏：`beginVideoOrientation()` 改为锁定竖屏，不再自动横屏；用户点击全屏按钮后手动进入横屏，退出全屏回到竖屏。
+  2. 视频页真正全屏：隐藏导航栏返回键、底部标签栏、状态栏与 Home Indicator（`.navigationBarHidden(true)` / `.readingTabBarHidden()` / `.statusBarHidden(true)` / `.readingHomeIndicatorHidden(true)`），移除系统原生播放控件层（`VideoPlayer` → 自定义 `AVPlayerLayer` 视图），只保留一套自定义控制栏，视频区域 `ignoresSafeArea()` 铺满屏幕。
+  3. 控制栏交互：点击画面显示/隐藏控制层，播放中 4 秒无操作自动隐藏（暂停、拖动进度、选集弹层/加载中/错误时不隐藏）；顶部为返回、书名/章节、直播标识、清晰度菜单、锁屏、全屏切换；底部为进度条（当前时间/总时长/可拖动）与上一集/下一集/选集；中间为播放/暂停按钮。
+  4. 锁屏防误触：新增锁定按钮，锁定后全屏透明层拦截一切触摸，只保留右侧锁图标（点击解锁），误触屏幕仅提示「屏幕已锁定，点击锁图标解锁」。
+  5. 书源脚本兼容（`bookSource_cleaned_202612271322.json` 复查）：放开 `eval(` 限制（仅保留 `while(true)`/`while(1)`/`for(;;)`/`Function` 构造拦截）；`JavaString`/字节编解码支持 GBK/GB2312/GB18030、Big5、Shift-JIS、Windows-1252；新增 `__legadoUnescapeEntities` / `__legadoEncodeCharset` / `__legadoDecodeCharset`；DOM 元素方法新增 `parent()`、`previousElementSibling()`、`nextElementSibling()`、`not()`、`className()`、`elementSiblingIndex()`；`java.connect` / `java.ajaxAll` 返回带 `statusCode()/header()/body()/raw()` 的 Response 对象；新增 `XMLHttpRequest`、`OkHttpClient/Request/Response`、`cn.hutool.crypto.digest.DigestUtil`、`cn.hutool.core.codec.Base64`、`android.text.TextUtils`、`android.util.Base64` 全局 `android` 命名空间、`java.math.BigInteger`、`List.subList()`、`Book.setReverseToc/putCustomVariable/getCustomVariable`；`java.ajaxTestAll` 改为兼容新 Response 形态。
+- **关键文件**：
+  - `App/Features/Reader/ReaderVideoView.swift`、`App/Features/Reader/ReaderSupport.swift`
+  - `Sources/LegadoCore/RuleEngine/JavaScriptRuleEvaluator.swift`、`Sources/LegadoCore/RuleEngine/HTMLRuleEvaluator.swift`
+  - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoCoreTests/NestedRuleBridgeTests.swift`
+- **验证**：`node --check` 校验 `scriptDOMBootstrap` / `javaImporterBootstrap` 通过；Node 模拟 harness 12 项断言通过（Hutool MD5/Base64、TextUtils、android Base64、BigInteger、OkHttp 请求、JavaImporter 导入、eval 等）；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净；书源复查报告 `bookSource_audit_recheck/report.md`（537 条全部判定可用）。
+- **构建记录**：待构建。
+
 ## 2026-12-29（视频横屏/清晰度、删除确认定位、字数标签与书源依赖补全）
 
 - **类型**：功能 / 体验修复 / 规则引擎 / 书源兼容

@@ -1,5 +1,5 @@
 import AVFoundation
-import AVKit
+import Foundation
 import SwiftUI
 import UIKit
 #if SWIFT_PACKAGE
@@ -14,6 +14,17 @@ private struct VideoQualityOption: Identifiable, Equatable {
     let bandwidth: Int
 
     static let auto = VideoQualityOption(id: "auto", title: "自动", peakBitRate: 0, height: 0, bandwidth: 0)
+}
+
+private struct VideoAutoHideKey: Equatable {
+    let token: Int
+    let visible: Bool
+    let playing: Bool
+    let locked: Bool
+    let loading: Bool
+    let failed: Bool
+    let scrubbing: Bool
+    let sheet: Bool
 }
 
 /// Owns video playback for `bookSourceType == 4` sources: resolves the current
@@ -33,6 +44,8 @@ private final class ReaderVideoSession: ObservableObject {
     @Published private(set) var isLive = false
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
     @Published private(set) var qualityOptions: [VideoQualityOption] = [.auto]
     @Published private(set) var selectedQualityID = VideoQualityOption.auto.id
     @Published private(set) var currentQualityTitle = VideoQualityOption.auto.title
@@ -84,6 +97,8 @@ private final class ReaderVideoSession: ObservableObject {
         qualityOptions = [.auto]
         selectedQualityID = VideoQualityOption.auto.id
         currentQualityTitle = VideoQualityOption.auto.title
+        currentTime = 0
+        duration = 0
         removeObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -119,6 +134,23 @@ private final class ReaderVideoSession: ObservableObject {
         // bandwidth keeps the selected resolution while AVPlayer still adjusts
         // down when the network cannot sustain it.
         player.currentItem?.preferredPeakBitRate = option.peakBitRate
+    }
+
+    func togglePlayPause() {
+        guard active else { return }
+        if player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    func seek(to seconds: Double) {
+        guard active else { return }
+        let upper = duration > 0 ? duration : seconds
+        let bounded = max(0, min(seconds, upper))
+        currentTime = bounded
+        player.seek(to: CMTime(seconds: bounded, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     func pauseForBackground() {
@@ -178,9 +210,11 @@ private final class ReaderVideoSession: ObservableObject {
     private func tick(_ time: CMTime) {
         guard active else { return }
         if let item = player.currentItem {
-            let duration = item.duration.seconds
-            let live = !(duration.isFinite && duration > 0)
+            let rawDuration = item.duration.seconds
+            let live = !(rawDuration.isFinite && rawDuration > 0)
             if live != isLive { isLive = live }
+            let resolvedDuration = live ? 0 : rawDuration
+            if abs(resolvedDuration - duration) > 0.05 { duration = resolvedDuration }
             if item.status == .failed {
                 let message = item.error?.localizedDescription ?? "视频加载失败。"
                 if errorMessage != message { errorMessage = message }
@@ -188,6 +222,7 @@ private final class ReaderVideoSession: ObservableObject {
         }
         let seconds = time.seconds
         if seconds.isFinite, seconds >= 0 {
+            if abs(seconds - currentTime) > 0.15 { currentTime = seconds }
             let now = Date()
             if now.timeIntervalSince(lastSaveDate) >= 5 {
                 lastSaveDate = now
@@ -214,6 +249,8 @@ private final class ReaderVideoSession: ObservableObject {
         errorMessage = nil
         isLive = false
         lastSavedMs = -1
+        currentTime = 0
+        duration = 0
         guard let chapter = reader.currentChapter, !chapter.isVolume else {
             errorMessage = "目录中没有可播放的章节。"
             return
@@ -258,6 +295,8 @@ private final class ReaderVideoSession: ObservableObject {
     private func startPlayback(stream: ResolvedVideoStream, resumeMilliseconds: Int) {
         isLoading = false
         errorMessage = nil
+        currentTime = 0
+        duration = 0
         let options: [String: Any] = stream.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]
         let asset = AVURLAsset(url: stream.url, options: options)
         let item = AVPlayerItem(asset: asset)
@@ -278,8 +317,10 @@ private final class ReaderVideoSession: ObservableObject {
                 switch status {
                 case .readyToPlay:
                     self.isLoading = false
-                    let duration = item.duration.seconds
-                    self.isLive = !(duration.isFinite && duration > 0)
+                    let rawDuration = item.duration.seconds
+                    let live = !(rawDuration.isFinite && rawDuration > 0)
+                    self.isLive = live
+                    self.duration = live ? 0 : rawDuration
                 case .failed:
                     self.isLoading = false
                     self.errorMessage = error ?? "视频加载失败。"
@@ -440,12 +481,42 @@ private final class ReaderVideoSession: ObservableObject {
     }
 }
 
+/// Bare `AVPlayerLayer` surface: unlike `VideoPlayer`, it exposes no system
+/// transport controls, so the reader can show a single custom overlay (with
+/// auto-hide and screen lock) instead of stacking two control bars.
+private struct VideoPlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.backgroundColor = .black
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ view: PlayerView, context: Context) {
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
+
+    final class PlayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as? AVPlayerLayer ?? AVPlayerLayer() }
+    }
+}
+
 struct ReaderVideoView: View {
     @StateObject private var session: ReaderVideoSession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @State private var showsEpisodes = false
+    @State private var controlsVisible = true
+    @State private var isLocked = false
+    @State private var lockHintVisible = false
+    @State private var isScrubbing = false
+    @State private var scrubTime: Double = 0
+    @State private var interactionToken = 0
     private let onFinish: (@MainActor (ReaderViewModel) -> Void)?
 
     init(model: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel,
@@ -459,28 +530,29 @@ struct ReaderVideoView: View {
             let landscape = proxy.size.width > proxy.size.height
             ZStack {
                 Color.black.ignoresSafeArea()
-                if landscape {
-                    playerArea
-                        .ignoresSafeArea()
-                    VStack(spacing: 0) {
-                        topBar(landscape: true)
-                            .background(
-                                LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
-                                               startPoint: .top, endPoint: .bottom)
-                            )
-                        Spacer(minLength: 0)
-                    }
-                } else {
-                    VStack(spacing: 0) {
-                        topBar(landscape: false)
-                        playerArea
-                        bottomBar
-                    }
+                playerArea
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { handleSurfaceTap() }
+                if isLocked {
+                    lockedOverlay
+                } else if controlsVisible {
+                    controlsOverlay(landscape: landscape)
                 }
+            }
+            .animation(.easeInOut(duration: 0.2), value: controlsVisible)
+            .animation(.easeInOut(duration: 0.2), value: isLocked)
+            .onChange(of: landscape) { _ in
+                interactionToken &+= 1
             }
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .navigationBarHidden(true)
+        .navigationBarBackButtonHidden(true)
+        .readingTabBarHidden()
+        .statusBarHidden(true)
+        .readingHomeIndicatorHidden(true)
         .onAppear {
             session.start()
             ReaderScreenOrientation.beginVideoOrientation()
@@ -492,21 +564,179 @@ struct ReaderVideoView: View {
         .onChange(of: phase) { phase in
             if phase == .background { session.pauseForBackground() }
         }
+        .onChange(of: session.chapterTitle) { _ in
+            isScrubbing = false
+            scrubTime = 0
+            showControls()
+        }
+        .onChange(of: session.errorMessage) { message in
+            if message != nil { showControls() }
+        }
         .sheet(isPresented: $showsEpisodes) { episodeList }
+        .task(id: autoHideKey) {
+            guard controlsVisible, !isLocked, session.isPlaying, !isScrubbing, !showsEpisodes,
+                  session.errorMessage == nil, !session.isLoading else { return }
+            do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { return }
+            guard !Task.isCancelled, !isLocked, session.isPlaying, !isScrubbing, !showsEpisodes else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = false }
+        }
         .accessibilityIdentifier("reader.video")
+    }
+
+    private var autoHideKey: VideoAutoHideKey {
+        VideoAutoHideKey(token: interactionToken, visible: controlsVisible, playing: session.isPlaying,
+                         locked: isLocked, loading: session.isLoading, failed: session.errorMessage != nil,
+                         scrubbing: isScrubbing, sheet: showsEpisodes)
+    }
+
+    private var displayTime: Double {
+        isScrubbing ? scrubTime : session.currentTime
+    }
+
+    private var scrubBinding: Binding<Double> {
+        Binding(get: { displayTime }, set: { value in scrubTime = value })
+    }
+
+    private func handleSurfaceTap() {
+        guard !isLocked, !showsEpisodes else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+        interactionToken &+= 1
+    }
+
+    private func showControls() {
+        guard !isLocked else { return }
+        if !controlsVisible {
+            withAnimation(.easeInOut(duration: 0.2)) { controlsVisible = true }
+        }
+        interactionToken &+= 1
+    }
+
+    private func lockScreen() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isLocked = true
+            controlsVisible = false
+            lockHintVisible = false
+        }
+    }
+
+    private func unlockScreen() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isLocked = false
+            controlsVisible = true
+            lockHintVisible = false
+        }
+        interactionToken &+= 1
+    }
+
+    private func toggleOrientation(landscape: Bool) {
+        ReaderScreenOrientation.toggleVideoOrientation(landscape: landscape)
+        interactionToken &+= 1
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
+        let total = Int(seconds.rounded(.down))
+        let hours = total / 3_600
+        let minutes = (total % 3_600) / 60
+        let remainder = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, remainder)
+        }
+        return String(format: "%02d:%02d", minutes, remainder)
+    }
+
+    // MARK: - Overlays
+
+    /// Locked state: a transparent full-screen layer swallows stray touches so
+    /// nothing beneath (seek bar, episode list, exit) can be triggered by
+    /// accident; only the lock button unlocks.
+    private var lockedOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.001)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.15)) { lockHintVisible = true }
+                }
+            if lockHintVisible {
+                Text("屏幕已锁定，点击锁图标解锁")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.68), in: Capsule())
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button { unlockScreen() } label: {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.black.opacity(0.55), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.25), lineWidth: 0.5))
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("解锁屏幕")
+                .padding(.trailing, 16)
+            }
+        }
+        .task(id: lockHintVisible) {
+            guard lockHintVisible else { return }
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) { lockHintVisible = false }
+        }
+    }
+
+    private func controlsOverlay(landscape: Bool) -> some View {
+        ZStack {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: landscape ? 84 : 104)
+                    .allowsHitTesting(false)
+                Spacer(minLength: 0)
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.78)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: landscape ? 128 : 180)
+                    .allowsHitTesting(false)
+            }
+            .ignoresSafeArea()
+            VStack(spacing: 0) {
+                topBar(landscape: landscape)
+                Spacer(minLength: 0)
+                if session.isBuffering, session.errorMessage == nil {
+                    ProgressView()
+                        .tint(.white)
+                        .accessibilityLabel("缓冲中")
+                }
+                Spacer(minLength: 0)
+                bottomBar(landscape: landscape)
+            }
+            if session.errorMessage == nil, !session.isLoading {
+                Button {
+                    session.togglePlayPause()
+                    showControls()
+                } label: {
+                    Image(systemName: session.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 62)
+                        .background(Color.black.opacity(0.4), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.5))
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(session.isPlaying ? "暂停" : "播放")
+            }
+        }
     }
 
     private func topBar(landscape: Bool) -> some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.14), in: Circle())
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("返回")
+            circleButton(systemName: "chevron.backward", label: "返回") { dismiss() }
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.reader.book.name)
                     .font(.system(size: 15, weight: .semibold))
@@ -514,10 +744,11 @@ struct ReaderVideoView: View {
                     .lineLimit(1)
                 Text(session.chapterTitle.isEmpty ? session.reader.book.name : session.chapterTitle)
                     .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
             if session.isLive {
                 Text("直播")
                     .font(.system(size: 11, weight: .semibold))
@@ -528,59 +759,154 @@ struct ReaderVideoView: View {
                     .accessibilityLabel("直播")
             }
             if session.qualityOptions.count > 1 {
-                Menu {
-                    ForEach(session.qualityOptions) { option in
-                        Button {
-                            session.selectQuality(option)
-                        } label: {
-                            if option.id == session.selectedQualityID {
-                                Label(option.title, systemImage: "checkmark")
-                            } else {
-                                Text(option.title)
-                            }
-                        }
-                    }
-                } label: {
-                    Text(session.currentQualityTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(.white.opacity(0.14), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .accessibilityLabel("清晰度 \(session.currentQualityTitle)")
+                qualityMenu
             }
-            Button {
-                ReaderScreenOrientation.toggleVideoOrientation(landscape: landscape)
-            } label: {
-                Image(systemName: landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.14), in: Circle())
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
-            Button { showsEpisodes = true } label: {
-                Label("选集", systemImage: "list.bullet")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(.white.opacity(0.14), in: Circle())
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("选集")
+            circleButton(systemName: "lock.open.fill", label: "锁定屏幕") { lockScreen() }
+            circleButton(
+                systemName: landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                label: landscape ? "退出全屏" : "全屏播放"
+            ) { toggleOrientation(landscape: landscape) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, landscape ? 20 : 14)
+        .padding(.top, landscape ? 8 : 8)
+        .padding(.bottom, 8)
     }
+
+    private var qualityMenu: some View {
+        Menu {
+            ForEach(session.qualityOptions) { option in
+                Button {
+                    session.selectQuality(option)
+                    showControls()
+                } label: {
+                    if option.id == session.selectedQualityID {
+                        Label(option.title, systemImage: "checkmark")
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            Text(session.currentQualityTitle)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(.white.opacity(0.14), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .accessibilityLabel("清晰度 \(session.currentQualityTitle)")
+    }
+
+    private func circleButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button {
+            showControls()
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(.white.opacity(0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func bottomBar(landscape: Bool) -> some View {
+        VStack(spacing: 8) {
+            if session.isLive {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.red).frame(width: 6, height: 6)
+                    Text("直播中")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else if session.duration > 0 {
+                HStack(spacing: 10) {
+                    Text(timeText(displayTime))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(minWidth: 44, alignment: .trailing)
+                    Slider(value: scrubBinding, in: 0...max(session.duration, 1), onEditingChanged: { editing in
+                        if editing {
+                            scrubTime = session.currentTime
+                            isScrubbing = true
+                            showControls()
+                        } else {
+                            isScrubbing = false
+                            session.seek(to: scrubTime)
+                            showControls()
+                        }
+                    })
+                    .tint(.white)
+                    .accessibilityLabel("播放进度")
+                    Text(timeText(session.duration))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(minWidth: 44, alignment: .leading)
+                }
+            }
+            HStack(spacing: 8) {
+                transportButton(systemName: "backward.end.fill", title: "上一集", enabled: session.canGoPrevious) {
+                    session.move(-1)
+                    showControls()
+                }
+                transportButton(systemName: "forward.end.fill", title: "下一集", enabled: session.canGoNext) {
+                    session.move(1)
+                    showControls()
+                }
+                Button {
+                    showControls()
+                    showsEpisodes = true
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text(session.episodePosition.isEmpty ? "选集" : session.episodePosition)
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选集")
+            }
+        }
+        .padding(.horizontal, landscape ? 20 : 14)
+        .padding(.top, 8)
+        .padding(.bottom, landscape ? 6 : 8)
+    }
+
+    private func transportButton(systemName: String, title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: systemName)
+                    .font(.system(size: 15, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel(title)
+    }
+
+    // MARK: - Player surface
 
     private var playerArea: some View {
         ZStack {
-            VideoPlayer(player: session.player)
+            VideoPlayerSurface(player: session.player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let error = session.errorMessage {
                 VStack(spacing: 14) {
@@ -594,8 +920,11 @@ struct ReaderVideoView: View {
                         .lineLimit(6)
                         .padding(.horizontal, 28)
                     HStack(spacing: 12) {
-                        Button("重试") { session.retry() }
-                            .buttonStyle(.borderedProminent)
+                        Button("重试") {
+                            session.retry()
+                            showControls()
+                        }
+                        .buttonStyle(.borderedProminent)
                         if let url = episodeWebURL {
                             Button("用浏览器打开") { openURL(url) }
                                 .buttonStyle(.bordered)
@@ -624,39 +953,6 @@ struct ReaderVideoView: View {
     private var episodeWebURL: URL? {
         guard let chapter = session.reader.currentChapter, !chapter.url.isEmpty else { return nil }
         return URL(string: chapter.url)
-    }
-
-    private var bottomBar: some View {
-        HStack(spacing: 8) {
-            Button { session.move(-1) } label: {
-                Label("上一集", systemImage: "backward.end.fill")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .disabled(!session.canGoPrevious)
-            .opacity(session.canGoPrevious ? 1 : 0.35)
-
-            Button { showsEpisodes = true } label: {
-                Text(session.episodePosition.isEmpty ? "选集" : session.episodePosition)
-                    .font(.system(size: 13, weight: .medium).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(minWidth: 108, minHeight: 44)
-            }
-
-            Button { session.move(1) } label: {
-                Label("下一集", systemImage: "forward.end.fill")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .disabled(!session.canGoNext)
-            .opacity(session.canGoNext ? 1 : 0.35)
-        }
-        .foregroundStyle(.white)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
     }
 
     private var episodeList: some View {
@@ -693,5 +989,6 @@ struct ReaderVideoView: View {
                 }
             }
         }
+        .onDisappear { showControls() }
     }
 }

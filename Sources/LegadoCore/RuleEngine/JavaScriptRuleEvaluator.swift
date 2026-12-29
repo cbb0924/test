@@ -793,6 +793,18 @@ public struct JavaScriptRuleEvaluator: Sendable {
             String(decoding: Self.byteData(from: value), as: UTF8.self)
         }
         let maximumBytes = maximumResultLength
+        let unescapeEntities: @convention(block) (String, Bool) -> String = { value, inAttribute in
+            (try? Parser.unescapeEntities(value, inAttribute)) ?? value
+        }
+        let encodeCharset: @convention(block) (String, String) -> [Int]? = { text, charset in
+            guard let encoding = HTTPTextDecoder.encoding(named: charset),
+                  let data = text.data(using: encoding) else { return nil }
+            return data.map { Int(Int8(bitPattern: $0)) }
+        }
+        let decodeCharset: @convention(block) (Any?, String) -> String? = { value, charset in
+            guard let encoding = HTTPTextDecoder.encoding(named: charset) else { return nil }
+            return String(data: Self.byteData(from: value), encoding: encoding)
+        }
         let aes: @convention(block) (Int, Any?, Any?, Any?) -> [Int]? = { operation, keyValue, ivValue, dataValue in
             let key = Self.byteData(from: keyValue)
             let ecb = ivValue == nil || ivValue is NSNull
@@ -975,6 +987,9 @@ public struct JavaScriptRuleEvaluator: Sendable {
             }
         }
         context.setObject(sleep, forKeyedSubscript: "__legadoSleep" as NSString)
+        context.setObject(unescapeEntities, forKeyedSubscript: "__legadoUnescapeEntities" as NSString)
+        context.setObject(encodeCharset, forKeyedSubscript: "__legadoEncodeCharset" as NSString)
+        context.setObject(decodeCharset, forKeyedSubscript: "__legadoDecodeCharset" as NSString)
         context.setObject(utf8Bytes, forKeyedSubscript: "__legadoUTF8Bytes" as NSString)
         context.setObject(utf8String, forKeyedSubscript: "__legadoUTF8String" as NSString)
         context.setObject(aes, forKeyedSubscript: "__legadoAES" as NSString)
@@ -1315,6 +1330,131 @@ public struct JavaScriptRuleEvaluator: Sendable {
                   url: function () { return { toString: function () { return raw.urlText; } }; }
                 };
               }
+              function headerValuesOf(rawHeaders, name) {
+                var wanted = String(name).toLowerCase(), values = [];
+                for (var key in rawHeaders) {
+                  if (String(key).toLowerCase() !== wanted) continue;
+                  var value = rawHeaders[key];
+                  if (Array.isArray(value)) {
+                    for (var i = 0; i < value.length; i++) values.push(String(value[i]));
+                  } else if (value != null) {
+                    values.push(String(value));
+                  }
+                }
+                return values;
+              }
+              function ajaxResponseOf(raw, detailed) {
+                raw = raw || {};
+                var response = {
+                  statusCode: function () { return Number(raw.code) || 0; },
+                  code: function () { return Number(raw.code) || 0; },
+                  message: function () { return String(raw.message == null ? '' : raw.message); },
+                  body: function () { return String(raw.body == null ? '' : raw.body); },
+                  text: function () { return String(raw.body == null ? '' : raw.body); },
+                  url: function () {
+                    var value = raw.urlText == null ? raw.url : raw.urlText;
+                    return String(value == null ? '' : value);
+                  },
+                  header: function (name) {
+                    var values = headerValuesOf(raw.headers, name);
+                    return values.length ? values[0] : null;
+                  },
+                  headers: function (name) {
+                    if (name == null) return raw.headers || {};
+                    return headerValuesOf(raw.headers, name);
+                  },
+                  successful: function () {
+                    var status = Number(raw.code) || 0;
+                    return status >= 200 && status < 300;
+                  },
+                  callTime: function () { return Number(raw.callTime) || 0; }
+                };
+                if (detailed) {
+                  response.raw = function () {
+                    return {
+                      code: function () { return Number(raw.code) || 0; },
+                      message: function () { return String(raw.message == null ? '' : raw.message); },
+                      header: function (name) { return response.header(name); },
+                      headers: function (name) {
+                        return name == null ? (raw.headers || {}) : headerValuesOf(raw.headers, name);
+                      },
+                      request: function () {
+                        return { url: function () { return response.url(); } };
+                      },
+                      body: function () {
+                        return {
+                          string: function () { return response.body(); },
+                          bytes: function () { return __legadoUTF8Bytes(response.body()); },
+                          close: function () {}
+                        };
+                      },
+                      close: function () {}
+                    };
+                  };
+                }
+                return response;
+              }
+              if (typeof java.connect === 'function') {
+                var legadoNativeConnect = java.connect;
+                java.connect = function (url, headers, timeout) {
+                  return ajaxResponseOf(legadoNativeConnect(url, headers, timeout), true);
+                };
+              }
+              if (typeof java.ajaxAll === 'function') {
+                var legadoNativeAjaxAll = java.ajaxAll;
+                java.ajaxAll = function (urls, timeout) {
+                  var list = legadoNativeAjaxAll(urls, timeout);
+                  if (!Array.isArray(list)) return list;
+                  return list.map(function (raw) { return ajaxResponseOf(raw, false); });
+                };
+              }
+              if (typeof globalThis !== 'undefined' && typeof globalThis.XMLHttpRequest === 'undefined') {
+                globalThis.XMLHttpRequest = function XMLHttpRequest() {
+                  var xhr = this;
+                  var method = 'GET', address = '', headers = {}, responseHeaders = {};
+                  xhr.readyState = 0;
+                  xhr.status = 0;
+                  xhr.statusText = '';
+                  xhr.responseText = '';
+                  xhr.response = '';
+                  xhr.onreadystatechange = null;
+                  xhr.onload = null;
+                  xhr.onerror = null;
+                  xhr.open = function (verb, url) {
+                    method = String(verb || 'GET').toUpperCase();
+                    address = String(url || '');
+                    xhr.readyState = 1;
+                  };
+                  xhr.setRequestHeader = function (name, value) { headers[String(name)] = String(value); };
+                  xhr.getResponseHeader = function (name) {
+                    var values = headerValuesOf(responseHeaders, name);
+                    return values.length ? values[0] : null;
+                  };
+                  xhr.getAllResponseHeaders = function () {
+                    var lines = [];
+                    for (var key in responseHeaders) lines.push(key + ': ' + responseHeaders[key]);
+                    return lines.join('\r\n');
+                  };
+                  xhr.send = function (body) {
+                    var raw = java.__directRequest(method, address, body == null ? null : String(body), headers, 30000) || {};
+                    if (raw.error) {
+                      xhr.readyState = 4;
+                      xhr.status = 0;
+                      if (typeof xhr.onerror === 'function') xhr.onerror();
+                      throw new Error(String(raw.error));
+                    }
+                    xhr.status = Number(raw.code) || 0;
+                    xhr.statusText = xhr.status === 200 ? 'OK' : '';
+                    xhr.responseText = String(raw.bodyText == null ? '' : raw.bodyText);
+                    xhr.response = xhr.responseText;
+                    responseHeaders = raw.headers || {};
+                    xhr.readyState = 4;
+                    if (typeof xhr.onreadystatechange === 'function') xhr.onreadystatechange();
+                    if (typeof xhr.onload === 'function') xhr.onload();
+                  };
+                  xhr.abort = function () {};
+                };
+              }
               if (java.__browse) {
                 java.startBrowser = function (url, title) { java.__browse(String(url), String(title || ''), false); };
                 java.startBrowserAwait = function (url, title) {
@@ -1366,7 +1506,8 @@ public struct JavaScriptRuleEvaluator: Sendable {
                   size: {value: function () { return this.length; }},
                   first: {value: function () { return this.length ? this[0] : null; }},
                   last: {value: function () { return this.length ? this[this.length - 1] : null; }},
-                  isEmpty: {value: function () { return this.length === 0; }}
+                  isEmpty: {value: function () { return this.length === 0; }},
+                  toArray: {value: function () { return this.slice(); }}
                 });
                 return values;
               }
@@ -1398,11 +1539,10 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 return map;
               };
               java.ajaxTestAll = function (urls, timeout) {
-                return java.ajaxAll(urls, timeout).map(function (raw) {
-                  var bodyText = raw.body;
-                  raw.callTime = function () { return raw.code >= 200 && raw.code < 300 ? 0 : -1; };
-                  raw.body = function () { return bodyText; };
-                  return raw;
+                return java.ajaxAll(urls, timeout).map(function (response) {
+                  var status = typeof response.statusCode === 'function' ? response.statusCode() : 0;
+                  response.callTime = function () { return status >= 200 && status < 300 ? 0 : -1; };
+                  return response;
                 });
               };
               java.clearTtsCache = function () { return true; };
@@ -1934,6 +2074,15 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 var map = fields(); map[String(name)] = String(value); book.variable = JSON.stringify(map);
               };
               book.setUseReplaceRule = function (enabled) { book.readConfig.useReplaceRule = Boolean(enabled); };
+              book.setReverseToc = function (enabled) { book.reverseToc = Boolean(enabled); };
+              book.putCustomVariable = function (name, value) {
+                if (!book.customVariables || typeof book.customVariables !== 'object') book.customVariables = {};
+                book.customVariables[String(name)] = value == null ? '' : String(value);
+              };
+              book.getCustomVariable = function (name) {
+                return book.customVariables && Object.prototype.hasOwnProperty.call(book.customVariables, String(name))
+                  ? book.customVariables[String(name)] : null;
+              };
             })();
             """)
     }
@@ -2255,7 +2404,9 @@ public struct JavaScriptRuleEvaluator: Sendable {
 
     private func rejectUnboundedExecution(_ script: String) throws {
         let compact = script.replacingOccurrences(of: #"\s+"#, with: "", options: .regularExpression).lowercased()
-        let rejected = ["while(true)", "while(1)", "for(;;)", "eval(", "functionconstructor("]
+        // 书源脚本常用 eval 解析页面/接口返回的数据声明（如 var originalOrder = [...]、
+        // eval(tokenHtml)），在 JSContext 沙箱内不额外增加能力；仅保留明显死循环构造的拦截。
+        let rejected = ["while(true)", "while(1)", "for(;;)", "functionconstructor("]
         if let token = rejected.first(where: compact.contains) {
             throw RuleEngineError.resourceLimit(rule: script, detail: "JavaScript 包含未受控执行结构：\(token)")
         }
@@ -2377,10 +2528,11 @@ public struct JavaScriptRuleEvaluator: Sendable {
             }
           });
         }
-        const nodes = ['select', 'children', 'getElementsByClass', 'getElementsByTag'];
-        const single = ['getElementById', 'selectFirst'];
+        const nodes = ['select', 'children', 'getElementsByClass', 'getElementsByTag', 'not'];
+        const single = ['getElementById', 'selectFirst', 'parent', 'previousElementSibling', 'nextElementSibling'];
         const values = ['eachText', 'eachAttr'];
-        const scalar = ['text', 'ownText', 'attr', 'hasAttr', 'absUrl', 'hasClass', 'html', 'outerHtml', 'tagName'];
+        const scalar = ['text', 'ownText', 'attr', 'hasAttr', 'absUrl', 'hasClass', 'html', 'outerHtml', 'tagName',
+          'className', 'elementSiblingIndex'];
         nodes.concat(single, values, scalar).forEach(function (method) {
           expose(method, function (arg) {
             'use strict';
@@ -2460,12 +2612,22 @@ public struct JavaScriptRuleEvaluator: Sendable {
             if (upper === 'UTF-8' || upper === 'UTF8') return 'UTF-8';
             if (upper === 'ISO-8859-1' || upper === 'ISO8859-1' || upper === 'ISO-88591' ||
                 upper === 'LATIN1' || upper === 'US-ASCII' || upper === 'ASCII') return 'ISO-8859-1';
+            if (upper === 'GBK' || upper === 'GB2312' || upper === 'GB18030' ||
+                upper === 'GB-2312' || upper === 'GB-18030' || upper === 'CP936') return 'GB18030';
+            if (upper === 'BIG5' || upper === 'BIG-5') return 'BIG5';
+            if (upper === 'SHIFT-JIS' || upper === 'SHIFTJIS' || upper === 'SJIS' || upper === 'WINDOWS-31J') return 'SHIFT-JIS';
+            if (upper === 'WINDOWS-1252' || upper === 'CP1252') return 'WINDOWS-1252';
             throw new Error('Unsupported charset: ' + name);
           }
           function encodeString(value, charset) {
             var name = normalizeCharset(charset);
-            if (name === 'UTF-8') return __legadoUTF8Bytes(NativeString(value));
-            var text = NativeString(value), out = [];
+            var text = NativeString(value);
+            if (name === 'UTF-8') return __legadoUTF8Bytes(text);
+            if (name !== 'ISO-8859-1') {
+              var encoded = __legadoEncodeCharset(text, name);
+              if (encoded != null) return encoded;
+            }
+            var out = [];
             for (var i = 0; i < text.length; i++) {
               var code = text.charCodeAt(i) & 0xff;
               out.push(code > 127 ? code - 256 : code);
@@ -2475,6 +2637,10 @@ public struct JavaScriptRuleEvaluator: Sendable {
           function decodeBytes(bytes, charset) {
             var name = normalizeCharset(charset);
             if (name === 'UTF-8') return __legadoUTF8String(bytes);
+            if (name !== 'ISO-8859-1') {
+              var decoded = __legadoDecodeCharset(bytes, name);
+              if (decoded != null) return decoded;
+            }
             var text = '';
             for (var i = 0; i < bytes.length; i++) text += NativeString.fromCharCode(bytes[i] & 0xff);
             return text;
@@ -2797,6 +2963,22 @@ public struct JavaScriptRuleEvaluator: Sendable {
             define('clear', function () { this.length = 0; });
             define('contains', function (value) { return this.indexOf(value) >= 0; });
             define('toArray', function () { return Array.prototype.slice.call(this); });
+            define('subList', function (from, to) {
+              var length = this.length;
+              var start = Math.max(0, Math.min(Number(from) || 0, length));
+              var end = Math.max(start, Math.min(Number(to) || 0, length));
+              var parent = this;
+              var view = this.slice(start, end);
+              attachListMethods(view);
+              Object.defineProperty(view, 'clear', {
+                configurable: true, writable: true,
+                value: function () {
+                  if (start < end) { parent.splice(start, end - start); end = start; }
+                  view.length = 0;
+                }
+              });
+              return view;
+            });
             define('iterator', function () {
               var items = this, cursor = 0;
               return {
@@ -3084,9 +3266,266 @@ public struct JavaScriptRuleEvaluator: Sendable {
               }
             }
           });
+          function JavaBigInteger(value, radix) {
+            if (!(this instanceof JavaBigInteger)) return new JavaBigInteger(value, radix);
+            var parsed;
+            if (value instanceof JavaBigInteger) parsed = value.value;
+            else if (typeof value === 'bigint') parsed = value;
+            else if (typeof value === 'number') parsed = BigInt(Math.trunc(value));
+            else {
+              var text = NativeString(value == null ? '0' : value).replace(/\s+/g, '');
+              if (text === '' || text === '+' || text === '-') text = '0';
+              var base = radix == null ? 10 : Number(radix);
+              var negative = text.charAt(0) === '-';
+              var bodyText = (negative || text.charAt(0) === '+') ? text.slice(1) : text;
+              if (base === 10) {
+                parsed = BigInt((negative ? '-' : '') + bodyText);
+              } else if ((base === 16 && /^0[xX]/.test(bodyText)) || (base === 2 && /^0[bB]/.test(bodyText)) ||
+                         (base === 8 && /^0[oO]/.test(bodyText))) {
+                parsed = BigInt((negative ? '-' : '') + bodyText);
+              } else {
+                var result = BigInt(0), bigBase = BigInt(base);
+                for (var i = 0; i < bodyText.length; i++) {
+                  var digit = parseInt(bodyText.charAt(i), 36);
+                  if (isNaN(digit) || digit >= base) throw new Error('Invalid BigInteger: ' + text);
+                  result = result * bigBase + BigInt(digit);
+                }
+                parsed = negative ? -result : result;
+              }
+            }
+            this.value = parsed;
+          }
+          function toBigIntValue(value) {
+            return value instanceof JavaBigInteger ? value.value
+              : (typeof value === 'bigint' ? value : new JavaBigInteger(value).value);
+          }
+          function bigShift(value) {
+            return BigInt(Math.max(0, Math.min(4096, Math.floor(Number(value) || 0))));
+          }
+          function bigMethod(name, fn) { JavaBigInteger.prototype[name] = fn; }
+          bigMethod('add', function (other) { return new JavaBigInteger(this.value + toBigIntValue(other)); });
+          bigMethod('subtract', function (other) { return new JavaBigInteger(this.value - toBigIntValue(other)); });
+          bigMethod('multiply', function (other) { return new JavaBigInteger(this.value * toBigIntValue(other)); });
+          bigMethod('divide', function (other) { return new JavaBigInteger(this.value / toBigIntValue(other)); });
+          bigMethod('remainder', function (other) { return new JavaBigInteger(this.value % toBigIntValue(other)); });
+          bigMethod('mod', function (other) {
+            var divisor = toBigIntValue(other);
+            if (divisor === BigInt(0)) throw new Error('BigInteger division by zero');
+            var rest = this.value % divisor;
+            if (rest < BigInt(0)) rest += divisor < BigInt(0) ? -divisor : divisor;
+            return new JavaBigInteger(rest);
+          });
+          bigMethod('negate', function () { return new JavaBigInteger(-this.value); });
+          bigMethod('abs', function () { return new JavaBigInteger(this.value < BigInt(0) ? -this.value : this.value); });
+          bigMethod('and', function (other) { return new JavaBigInteger(this.value & toBigIntValue(other)); });
+          bigMethod('or', function (other) { return new JavaBigInteger(this.value | toBigIntValue(other)); });
+          bigMethod('xor', function (other) { return new JavaBigInteger(this.value ^ toBigIntValue(other)); });
+          bigMethod('not', function () { return new JavaBigInteger(~this.value); });
+          bigMethod('shiftLeft', function (count) { return new JavaBigInteger(this.value << bigShift(count)); });
+          bigMethod('shiftRight', function (count) { return new JavaBigInteger(this.value >> bigShift(count)); });
+          bigMethod('pow', function (exponent) {
+            var value = toBigIntValue(exponent);
+            if (value < BigInt(0)) throw new Error('BigInteger pow exponent must be non-negative');
+            return new JavaBigInteger(this.value ** value);
+          });
+          bigMethod('compareTo', function (other) {
+            var value = toBigIntValue(other);
+            return this.value < value ? -1 : (this.value > value ? 1 : 0);
+          });
+          bigMethod('equals', function (other) { return other instanceof JavaBigInteger && other.value === this.value; });
+          bigMethod('signum', function () { return this.value === BigInt(0) ? 0 : (this.value < BigInt(0) ? -1 : 1); });
+          bigMethod('intValue', function () { return Number(BigInt.asIntN(32, this.value)); });
+          bigMethod('longValue', function () { return Number(BigInt.asIntN(64, this.value)); });
+          bigMethod('doubleValue', function () { return Number(this.value); });
+          bigMethod('floatValue', function () { return Number(this.value); });
+          bigMethod('bitLength', function () {
+            var value = this.value < BigInt(0) ? -this.value - BigInt(1) : this.value;
+            return value === BigInt(0) ? 0 : value.toString(2).length;
+          });
+          bigMethod('testBit', function (index) {
+            return ((this.value >> BigInt(Math.max(0, Math.floor(Number(index) || 0)))) & BigInt(1)) === BigInt(1);
+          });
+          bigMethod('toString', function (radix) {
+            var base = radix == null ? 10 : Number(radix);
+            if (base === 10) return NativeString(this.value);
+            if (!(base >= 2 && base <= 36)) throw new Error('Invalid BigInteger radix: ' + radix);
+            var negative = this.value < BigInt(0);
+            var value = negative ? -this.value : this.value;
+            if (value === BigInt(0)) return '0';
+            var bigBase = BigInt(base), digits = '0123456789abcdefghijklmnopqrstuvwxyz', out = '';
+            while (value > BigInt(0)) {
+              out = digits.charAt(Number(value % bigBase)) + out;
+              value = value / bigBase;
+            }
+            return (negative ? '-' : '') + out;
+          });
+          bigMethod('toByteArray', function () {
+            if (this.value === BigInt(0)) return [0];
+            var negative = this.value < BigInt(0);
+            var remaining = negative ? -this.value : this.value;
+            var bytes = [];
+            while (remaining > BigInt(0)) {
+              bytes.unshift(Number(remaining & BigInt(255)));
+              remaining = remaining >> BigInt(8);
+            }
+            if (negative) {
+              for (var i = 0; i < bytes.length; i++) bytes[i] = 255 - bytes[i];
+              var carry = 1;
+              for (var j = bytes.length - 1; j >= 0; j--) {
+                var sum = bytes[j] + carry;
+                bytes[j] = sum & 255;
+                carry = sum >> 8;
+              }
+              if ((bytes[0] & 128) === 0) bytes.unshift(255);
+            } else if ((bytes[0] & 128) !== 0) {
+              bytes.unshift(0);
+            }
+            return bytes.map(function (byte) { return byte > 127 ? byte - 256 : byte; });
+          });
+          JavaBigInteger.ZERO = new JavaBigInteger('0');
+          JavaBigInteger.ONE = new JavaBigInteger('1');
+          JavaBigInteger.TWO = new JavaBigInteger('2');
+          JavaBigInteger.TEN = new JavaBigInteger('10');
+          JavaBigInteger.valueOf = function (value) {
+            return value instanceof JavaBigInteger ? value : new JavaBigInteger(value);
+          };
+          var BigInteger = javaClass('BigInteger', JavaBigInteger);
+
+          function headerValuesFrom(rawHeaders, name) {
+            var wanted = NativeString(name).toLowerCase(), values = [];
+            for (var key in rawHeaders) {
+              if (NativeString(key).toLowerCase() !== wanted) continue;
+              var value = rawHeaders[key];
+              if (Array.isArray(value)) {
+                for (var i = 0; i < value.length; i++) values.push(NativeString(value[i]));
+              } else if (value != null) {
+                values.push(NativeString(value));
+              }
+            }
+            return values;
+          }
+          function OkHttpRequestBuilder() {
+            this.address = '';
+            this.verb = 'GET';
+            this.headers = {};
+            this.payload = null;
+          }
+          OkHttpRequestBuilder.prototype.url = function (value) { this.address = NativeString(value); return this; };
+          OkHttpRequestBuilder.prototype.get = function () { this.verb = 'GET'; return this; };
+          OkHttpRequestBuilder.prototype.head = function () { this.verb = 'HEAD'; return this; };
+          OkHttpRequestBuilder.prototype.post = function (body) {
+            this.verb = 'POST';
+            if (body == null) this.payload = '';
+            else if (typeof body === 'string') this.payload = body;
+            else if (Array.isArray(body)) this.payload = decodeBytes(body, 'UTF-8');
+            else this.payload = NativeString(body);
+            return this;
+          };
+          OkHttpRequestBuilder.prototype.addHeader = function (name, value) {
+            this.headers[NativeString(name)] = NativeString(value);
+            return this;
+          };
+          OkHttpRequestBuilder.prototype.header = function (name, value) {
+            this.headers[NativeString(name)] = NativeString(value);
+            return this;
+          };
+          OkHttpRequestBuilder.prototype.removeHeader = function (name) {
+            delete this.headers[NativeString(name)];
+            return this;
+          };
+          OkHttpRequestBuilder.prototype.build = function () {
+            return { url: this.address, method: this.verb, headers: this.headers, body: this.payload };
+          };
+          function OkHttpRequest() {}
+          OkHttpRequest.Builder = OkHttpRequestBuilder;
+          function OkHttpResponseBody(text) {
+            var raw = text == null ? '' : NativeString(text);
+            this.string = function () { return raw; };
+            this.bytes = function () { return __legadoUTF8Bytes(raw); };
+            this.byteStream = function () { return new ByteArrayInputStream(__legadoUTF8Bytes(raw)); };
+            this.close = function () {};
+          }
+          function OkHttpResponse(raw) {
+            raw = raw || {};
+            var headers = raw.headers || {};
+            this.code = function () { return Number(raw.code) || 0; };
+            this.message = function () { return NativeString(raw.message == null ? '' : raw.message); };
+            this.isSuccessful = function () { var code = this.code(); return code >= 200 && code < 300; };
+            this.header = function (name) {
+              var values = headerValuesFrom(headers, name);
+              return values.length ? values[0] : null;
+            };
+            this.headers = function (name) {
+              return name == null ? headers : headerValuesFrom(headers, name);
+            };
+            this.body = function () { return new OkHttpResponseBody(raw.bodyText != null ? raw.bodyText : raw.body); };
+            this.close = function () {};
+          }
+          function OkHttpCall(request) {
+            this.execute = function () {
+              var raw = java.__directRequest(NativeString(request.method || 'GET'), NativeString(request.url),
+                request.body, request.headers || {}, 60000) || {};
+              if (raw.error) throw new Error(NativeString(raw.error));
+              return new OkHttpResponse(raw);
+            };
+            this.cancel = function () {};
+          }
+          function OkHttpClient() {
+            if (!(this instanceof OkHttpClient)) return new OkHttpClient();
+            this.newCall = function (request) { return new OkHttpCall(request); };
+          }
+          var HutoolDigestUtil = {
+            md5: function (value) { return hutoolDigest('MD5', value, false); },
+            md5Hex: function (value) { return hutoolDigest('MD5', value, true); },
+            sha1: function (value) { return hutoolDigest('SHA-1', value, false); },
+            sha1Hex: function (value) { return hutoolDigest('SHA-1', value, true); },
+            sha256: function (value) { return hutoolDigest('SHA-256', value, false); },
+            sha256Hex: function (value) { return hutoolDigest('SHA-256', value, true); },
+            sha512: function (value) { return hutoolDigest('SHA-512', value, false); },
+            sha512Hex: function (value) { return hutoolDigest('SHA-512', value, true); }
+          };
+          function hutoolDigest(algorithm, value, asHex) {
+            var bytes = Array.isArray(value) ? checkedBytes(value)
+              : (typeof value === 'string' ? encodeString(value, 'UTF-8') : encodeString(NativeString(value), 'UTF-8'));
+            var digestBytes = __legadoDigest(algorithm, bytes);
+            if (!Array.isArray(digestBytes) || !digestBytes.length) {
+              throw new Error('Unsupported digest algorithm: ' + algorithm);
+            }
+            return asHex ? bytesToHex(digestBytes, false) : digestBytes;
+          }
+          var HutoolBase64 = {
+            encode: function (value) {
+              var bytes = Array.isArray(value) ? checkedBytes(value) : encodeString(NativeString(value), 'UTF-8');
+              return __legadoBase64EncodeBytes(bytes);
+            },
+            encodeToString: function (value) { return HutoolBase64.encode(value); },
+            decode: function (value) { return __legadoBase64DecodeBytes(NativeString(value)); },
+            decodeStr: function (value) { return __legadoUTF8String(HutoolBase64.decode(value)); }
+          };
+          var TextUtils = {
+            isEmpty: function (value) { return value == null || NativeString(value).length === 0; },
+            isNotEmpty: function (value) { return !TextUtils.isEmpty(value); }
+          };
           const Jsoup = javaClass('Jsoup', {parse: java.__parseDocument});
           delete java.__parseDocument;
-          global.org = Object.freeze({jsoup: Object.freeze({Jsoup: Jsoup})});
+          var JsoupParser = javaClass('Parser', {
+            unescapeEntities: function (text, inAttribute) {
+              return __legadoUnescapeEntities(NativeString(text == null ? '' : text), Boolean(inAttribute));
+            }
+          });
+          var JsoupDocument = javaClass('Document', function Document() {});
+          var JsoupElement = javaClass('Element', function Element() {});
+          var OkHttpClientClass = javaClass('OkHttpClient', OkHttpClient);
+          var OkHttpRequestClass = javaClass('Request', OkHttpRequest);
+          var OkHttpResponseClass = javaClass('Response', OkHttpResponse);
+          var HutoolBase64Class = javaClass('Base64', HutoolBase64);
+          var HutoolDigestUtilClass = javaClass('DigestUtil', HutoolDigestUtil);
+          var TextUtilsClass = javaClass('TextUtils', TextUtils);
+          global.org = Object.freeze({jsoup: Object.freeze({
+            Jsoup: Jsoup,
+            parser: Object.freeze({Parser: JsoupParser}),
+            nodes: Object.freeze({Document: JsoupDocument, Element: JsoupElement})
+          })});
           global.Jsoup = Jsoup;
           var packages = {
             org: global.org,
@@ -3094,7 +3533,15 @@ public struct JavaScriptRuleEvaluator: Sendable {
               crypto: { Mac: Mac, Cipher: Cipher, spec: { SecretKeySpec: SecretKeySpec, IvParameterSpec: IvParameterSpec } },
               xml: { bind: { DatatypeConverter: DatatypeConverter } }
             },
+            okhttp3: { OkHttpClient: OkHttpClientClass, Request: OkHttpRequestClass, Response: OkHttpResponseClass },
+            cn: {
+              hutool: {
+                core: { codec: { Base64: HutoolBase64Class } },
+                crypto: { digest: { DigestUtil: HutoolDigestUtilClass } }
+              }
+            },
             java: {
+              math: { BigInteger: BigInteger },
               net: { URLEncoder: URLEncoder, URLDecoder: URLDecoder },
               lang: {
                 String: JavaString,
@@ -3118,8 +3565,15 @@ public struct JavaScriptRuleEvaluator: Sendable {
               },
               nio: { ByteBuffer: ByteBuffer, charset: { Charset: Charset, StandardCharsets: StandardCharsets } }
             },
-            android: { util: { Base64: Base64 } }
+            android: { util: { Base64: Base64 }, text: { TextUtils: TextUtilsClass } }
           };
+          Object.freeze(packages.okhttp3);
+          Object.freeze(packages.cn.hutool.core.codec);
+          Object.freeze(packages.cn.hutool.core);
+          Object.freeze(packages.cn.hutool.crypto.digest);
+          Object.freeze(packages.cn.hutool.crypto);
+          Object.freeze(packages.cn.hutool);
+          Object.freeze(packages.cn);
           Object.freeze(packages.javax.crypto.spec);
           Object.freeze(packages.javax.crypto);
           Object.freeze(packages.javax.xml.bind);
@@ -3134,8 +3588,10 @@ public struct JavaScriptRuleEvaluator: Sendable {
           Object.freeze(packages.java.nio);
           Object.freeze(packages.java);
           Object.freeze(packages.android.util);
+          Object.freeze(packages.android.text);
           Object.freeze(packages.android);
           global.Packages = Object.freeze(packages);
+          if (typeof globalThis !== 'undefined') globalThis.android = packages.android;
           // Rhino 里 java 既是工具桥也是包根（new java.util.HashMap()），这里补上映射保持兼容。
           if (typeof java !== 'undefined' && java) {
             java.lang = packages.java.lang;
@@ -3165,7 +3621,8 @@ public struct JavaScriptRuleEvaluator: Sendable {
             var imported = Object.create(null);
             var allowedPackages = [packages.java.lang, packages.java.net, packages.java.util,
               packages.javax.crypto, packages.javax.crypto.spec, packages.javax.xml.bind,
-              packages.android.util, packages.org.jsoup];
+              packages.android.util, packages.org.jsoup, packages.okhttp3,
+              packages.cn.hutool.crypto.digest, packages.cn.hutool.core.codec];
             function addClass(value) {
               if (!value || typeof value.__javaSimpleName !== 'string') throw new TypeError('Unsupported Java class import');
               if (!Object.prototype.hasOwnProperty.call(imported, value.__javaSimpleName)) {

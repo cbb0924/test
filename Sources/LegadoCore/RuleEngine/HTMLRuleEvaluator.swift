@@ -59,6 +59,8 @@ public struct HTMLRuleEvaluator: Sendable {
             case "html": return try matches.html()
             case "outerHtml": return input.joined(separator: "\n")
             case "tagName": return roots.first?.tagName() ?? ""
+            case "className": return (try roots.first?.className()) ?? ""
+            case "elementSiblingIndex": return (try roots.first?.elementSiblingIndex()) ?? 0
             case "attr": return try matches.attr(argument)
             case "hasAttr": return matches.hasAttr(argument)
             case "absUrl": return try matches.attr("abs:" + argument)
@@ -72,6 +74,10 @@ public struct HTMLRuleEvaluator: Sendable {
                 selected = try roots.flatMap { try $0.getElementsByClass(first).array() }
                     .filter { element in names.dropFirst().allSatisfy { element.hasClass($0) } }
             case "getElementById": selected = try roots.compactMap { try $0.getElementById(argument) }
+            case "parent": selected = roots.compactMap { $0.parent() }
+            case "previousElementSibling": selected = try roots.compactMap { try $0.previousElementSibling() }
+            case "nextElementSibling": selected = try roots.compactMap { try $0.nextElementSibling() }
+            case "not": selected = try matches.not(parser.checkedSelector(argument)).array()
             case "select", "selectFirst": selected = try matches.select(parser.checkedSelector(argument)).array()
             default: throw RuleEngineError.unsupportedRule(rule: method, feature: "HTML 元素操作")
             }

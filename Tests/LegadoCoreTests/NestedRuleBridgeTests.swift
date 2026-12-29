@@ -66,6 +66,20 @@ struct NestedRuleBridgeTests {
         #expect(fresh.value == .string("其他"))
     }
 
+    @Test func elementTraversalAndNotFiltersSupportLegacySourceScripts() throws {
+        let html = #"<ul><li class="first"><a href="/a">甲</a></li><li class="current"><a href="/b">乙</a></li><li class="last"><a href="/c">丙</a></li></ul>"#
+        let output = try JavaScriptRuleEvaluator().evaluate(script: """
+            const doc = org.jsoup.Jsoup.parse(result);
+            const second = doc.select('li.current').first();
+            const others = doc.select('li').not('.current');
+            [second.className(), String(second.elementSiblingIndex()), second.parent().tagName(),
+             second.previousElementSibling().selectFirst('a').text(),
+             second.nextElementSibling().selectFirst('a').text(),
+             String(others.size()), others.eachText().join(',')].join('|')
+            """, result: .string(html), executionContext: .init())
+        #expect(output.value.stringValue == "current|1|ul|甲|丙|2|甲,丙")
+    }
+
     @Test func exceptionsWhoseStringConversionThrowsAreReportedWithoutHandlerRecursion() async throws {
         let script = "throw {toString: function () { throw new Error('string conversion failed'); }}"
         #expect(throws: (any Error).self) {

@@ -20,7 +20,7 @@
   - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
   - `scripts/audit_book_sources.py`、`docs/book-source-audit.md`、`Legado.xcodeproj/project.pbxproj`、`Package.swift`
 - **验证**：`python -m py_compile scripts/audit_book_sources.py`、`scripts/tests` 8 项单测通过、书源 JSON 与 plist 校验通过、尾随空格与 `git diff --check` 干净；规则引擎 JDK-lite polyfill 经 Node 模拟 harness 验证（MD5/字节编解码/集合/流全部断言通过）。
-- **构建记录**：待 `Build IPA` 完成后补充。
+- **构建记录**：commit `9f370fd` 首次构建失败（`VideoSourceResolver.swift` JSON 可选值未解包），修复提交 `ef865b9` 后 GitHub Actions `Build IPA` [run #7](https://github.com/cbb0924/test/actions/runs/52525397152) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `2ab30df8af9d5c88a7321645d1092a1b2fca4bc1abdaf45bf2c7d37958515086`）。
 
 ## 2026-12-29
 

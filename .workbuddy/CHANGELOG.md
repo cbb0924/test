@@ -13,7 +13,7 @@
   - `App/Features/Sources/SourceLibraryModel.swift`、`App/Features/Explore/ExploreView.swift`
   - `Tests/LegadoAppModelsTests/SourceCatalogIndexTests.swift`
 - **验证**：`git diff --check` 与尾随空格检查干净；`scripts/tests` 8 项单测通过；Swift 单测随 CI 构建校验。
-- **构建记录**：待构建。
+- **构建记录**：commit `a46256d`，GitHub Actions `Build IPA` [run #10](https://github.com/cbb0924/test/actions/runs/52563718070) 结论 `success`（前两次尝试排队阶段未分配到 macOS runner 被取消，第 3 次成功）；产物 `artifacts/legado-unsigned.ipa`（SHA256 `4372ca156acc5f06fa501b746d1110400396fdd8195343c2b8e384f162d16053`）。
 
 ## 2026-12-30（视频全屏播放体验 + 书源脚本兼容层补全）
 
@@ -29,7 +29,7 @@
   - `Sources/LegadoCore/RuleEngine/JavaScriptRuleEvaluator.swift`、`Sources/LegadoCore/RuleEngine/HTMLRuleEvaluator.swift`
   - `Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoCoreTests/NestedRuleBridgeTests.swift`
 - **验证**：`node --check` 校验 `scriptDOMBootstrap` / `javaImporterBootstrap` 通过；Node 模拟 harness 12 项断言通过（Hutool MD5/Base64、TextUtils、android Base64、BigInteger、OkHttp 请求、JavaImporter 导入、eval 等）；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净；书源复查报告 `bookSource_audit_recheck/report.md`（537 条全部判定可用）。
-- **构建记录**：待构建。
+- **构建记录**：commit `74a278b` 的 `Build IPA` run #9 在排队阶段因 macOS runner 容量不足被取消；该提交无后续改动，随 `a46256d` 的 [run #10](https://github.com/cbb0924/test/actions/runs/52563718070) 一并编译通过。
 
 ## 2026-12-29（视频横屏/清晰度、删除确认定位、字数标签与书源依赖补全）
 

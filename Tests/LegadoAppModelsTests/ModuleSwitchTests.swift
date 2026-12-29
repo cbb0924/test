@@ -44,6 +44,23 @@ struct ModuleSwitchTests {
         #expect(WebModuleStore(module: .extensionApp, defaults: defaults).modules.isEmpty)
     }
 
+    @Test func launchModuleOnlyRestoresLastModuleWhenEnabled() {
+        let suite = "ModuleSwitchTests.launch.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            Issue.record("Unable to create isolated defaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(AppModule.network.rawValue, forKey: AppModule.storageKey)
+        #expect(AppModule.launchModule(defaults: defaults) == .reader)
+
+        defaults.set(true, forKey: AppModule.restoreLastModuleKey)
+        #expect(AppModule.launchModule(defaults: defaults) == .network)
+
+        defaults.set("unknown", forKey: AppModule.storageKey)
+        #expect(AppModule.launchModule(defaults: defaults) == .reader)
+    }
+
     @Test func webModuleNormalizesInput() {
         #expect(WebModule.normalizedURL("https://a.test/path")?.absoluteString == "https://a.test/path")
         #expect(WebModule.normalizedURL("a.test")?.absoluteString == "https://a.test")

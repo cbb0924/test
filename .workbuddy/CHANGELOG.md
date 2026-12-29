@@ -2,6 +2,27 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-29（视频横屏/清晰度、删除确认定位、字数标签与书源依赖补全）
+
+- **类型**：功能 / 体验修复 / 规则引擎 / 书源兼容
+- **改动摘要**：
+  1. 发现页书源长按删除改为锚定所选书源行的悬浮确认卡片：优先显示在目标行下方，空间不足自动翻到上方，左右限制在屏幕安全边距内；点击遮罩取消。
+  2. 视频播放页支持横屏全屏：进入视频页自动切换横屏，横屏时标题栏覆盖在视频上方，支持手动横屏/竖屏切换，退出后恢复竖屏并放开旋转；`ReaderScreenOrientation` 补充 iOS 15 强制旋转与视频方向控制。
+  3. 视频清晰度：解析 HLS 主播放列表中的多清晰度（`RESOLUTION`/`BANDWIDTH`），标题栏提供「自动 / 1080P / 720P …」切换；默认 `preferredPeakBitRate = 0` 自适应码率，选择具体清晰度时按对应带宽上限播放。
+  4. 书籍列表字数标签：新增 `SearchBook.wordCountDisplay` 格式化「万字/字」；搜索结果行、发现书源书籍行新增 `BookWordCountBadge` 胶囊标签（无有效字数时不显示）。
+  5. 书源卡片整行可点：`SearchBookRow` / `ExploreBookRow` 补 `frame(maxWidth: .infinity)` + `contentShape(Rectangle())`，搜索结果行改为 `NavigationLink` 直连详情页。
+  6. 书源依赖补全：`java` 桥新增 `aesBase64DecodeToString`（4/6 参）、`aesBase64DecodeToByteArray`、`aesEncodeToBase64String`、`aesEncodeArgsBase64Str`、`aesDecodeToString`、`aesEncodeToString`、`aesDecodeArgsBase64Str`、`aesEncodeToByteArray`、`aesEncodeToBase64ByteArray`、`desBase64DecodeToString`、`desDecodeToString`、`desEncodeToString`、`desEncodeToBase64String`、`tripleDESEncodeBase64Str`、`tripleDESDecodeStr`、`tripleDESEncodeArgsBase64Str`、`tripleDESDecodeArgsBase64Str`、`digestHex`、`digestBase64Str`、`HMacHex`、`HMacBase64`；`createSymmetricCrypto` / `Cipher` 扩展支持 AES / DES / DESede 的 ECB / CBC（PKCS5Padding / PKCS7Padding / NoPadding），新增原生 `__legadoCipher` / `__legadoHmac`；补充 `java.t2s` / `java.s2t`（繁简转换）、`java.toNumChapter`（章节中文数字转阿拉伯数字）、`java.openUrl`、`java.sleep`、`java.base64Decoder`、`java.refreshTocUrl`、`java.reLoginView` / `reUiView` / `upLoginData` / `searchBook` / `showBrowser` / `getThemeConfig` 的安全实现或降级。
+  7. 爱看吧等书源目录解析：修复 JS 规则输入中 HTML 元素数组在 JSC 桥接下缺少 `size()/get()/text()/attr()` 的问题（统一转换 `result/$/src` 的数组绑定并幂等挂载方法）；`BookUpdateCoordinator` 在目录首页已成功时把后续分页 / `nextTocUrl` 错误降级为 warning 并保留目录；`BookDetailViewModel` 自动找源只探测最多 18 个可搜索同类型书源并限时 12 秒，避免「当前源不可用」无限刷新。
+  8. 我的 → 切换模块新增「启动时恢复上次模块」开关（默认关闭：每次启动默认进入阅读 App；开启后进入上次使用的模块），`AppModule.launchModule` + `RootTabView` 启动时一次性应用。
+- **关键文件**：
+  - `App/Features/Explore/ExploreView.swift`、`App/RootTabView.swift`、`App/Features/Modules/AppModule.swift`、`App/Features/Modules/ModuleViews.swift`
+  - `App/Features/Books/BookDetailViewModel.swift`、`Sources/LegadoCore/Book/BookUpdateCoordinator.swift`、`Sources/LegadoCore/Domain/SearchBook.swift`
+  - `Sources/LegadoCore/RuleEngine/JavaScriptRuleEvaluator.swift`
+  - `App/Features/Reader/ReaderSupport.swift`、`App/Features/Reader/ReaderVideoView.swift`
+  - `Tests/LegadoCoreTests/BookSourceSwitchServiceTests.swift`、`Tests/LegadoCoreTests/JavaScriptRuleEvaluatorTests.swift`、`Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
+- **验证**：JS 兼容层经 Node 语法检查与模拟 harness 断言通过（AES/CBC、AES/ECB、3DES/CBC 加解密、digestHex、HMacBase64）；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净。
+- **构建记录**：待构建。
+
 ## 2026-12-29（多模块 / 视频播放 / 书源审计与依赖兼容层）
 
 - **类型**：功能 / 规则引擎 / 书源数据

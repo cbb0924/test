@@ -3,6 +3,9 @@ import CommonCrypto
 import Foundation
 import JavaScriptCore
 import SwiftSoup
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public struct RuleExecutionContext: Sendable {
     var nestedRuleDepth = 0
@@ -862,10 +865,125 @@ public struct JavaScriptRuleEvaluator: Sendable {
             remainingSleepMilliseconds -= milliseconds
             Thread.sleep(forTimeInterval: milliseconds / 1_000)
         }
+        // Generic block cipher for AES / DES / 3DES (ECB and CBC, PKCS5/7 padding).
+        let cipher: @convention(block) (String, Int, Any?, Any?, Any?) -> [Int]? = { transformation, operation, keyValue, ivValue, dataValue in
+            guard operation == 1 || operation == 2 else { return nil }
+            let parts = transformation.uppercased().split(separator: "/").map(String.init)
+            let algorithm = parts.first ?? "AES"
+            let mode = parts.count > 1 ? parts[1] : "ECB"
+            let padding = parts.count > 2 ? parts[2] : "PKCS5PADDING"
+            let rawKey = Self.byteData(from: keyValue)
+            let rawIV = Self.byteData(from: ivValue)
+            let input = Self.byteData(from: dataValue)
+            guard input.count <= maximumBytes else { return nil }
+            let ccAlgorithm: Int
+            let blockSize: Int
+            let key: Data
+            switch algorithm {
+            case "AES":
+                guard [16, 24, 32].contains(rawKey.count) else { return nil }
+                ccAlgorithm = Int(kCCAlgorithmAES)
+                blockSize = Int(kCCBlockSizeAES128)
+                key = rawKey
+            case "DES":
+                ccAlgorithm = Int(kCCAlgorithmDES)
+                blockSize = Int(kCCBlockSizeDES)
+                key = rawKey.count >= blockSize ? Data(rawKey.prefix(blockSize)) : rawKey + Data(count: blockSize - rawKey.count)
+            case "DESEDE", "TRIPLEDES", "3DES":
+                ccAlgorithm = Int(kCCAlgorithm3DES)
+                blockSize = Int(kCCBlockSize3DES)
+                var expanded = rawKey
+                if expanded.count == 16 { expanded += expanded.prefix(8) }
+                else if expanded.count < 24 { expanded += Data(count: 24 - expanded.count) }
+                else if expanded.count > 24 { expanded = Data(expanded.prefix(24)) }
+                key = expanded
+            default:
+                return nil
+            }
+            var options = padding.contains("NOPADDING") ? CCOptions(0) : CCOptions(kCCOptionPKCS7Padding)
+            var iv = Data()
+            if mode == "CBC" {
+                guard rawIV.count > 0 else { return nil }
+                if rawIV.count == blockSize { iv = rawIV }
+                else if rawIV.count < blockSize { iv = rawIV + Data(count: blockSize - rawIV.count) }
+                else { iv = Data(rawIV.prefix(blockSize)) }
+            } else {
+                options |= CCOptions(kCCOptionECBMode)
+            }
+            var output = [UInt8](repeating: 0, count: input.count + blockSize)
+            let capacity = output.count
+            var written = 0
+            let status = key.withUnsafeBytes { keyBytes in
+                iv.withUnsafeBytes { ivBytes in
+                    input.withUnsafeBytes { inputBytes in
+                        CCCrypt(CCOperation(operation == 1 ? kCCEncrypt : kCCDecrypt),
+                                CCAlgorithm(ccAlgorithm), options,
+                                keyBytes.baseAddress, key.count, ivBytes.baseAddress,
+                                inputBytes.baseAddress, input.count, &output, capacity, &written)
+                    }
+                }
+            }
+            guard status == kCCSuccess else { return nil }
+            return output.prefix(written).map { Int(Int8(bitPattern: $0)) }
+        }
+        let hmac: @convention(block) (String, Any?, Any?) -> [Int]? = { algorithm, keyValue, dataValue in
+            let normalized = algorithm.uppercased()
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: "_", with: "")
+                .replacingOccurrences(of: " ", with: "")
+            let key = SymmetricKey(data: Self.byteData(from: keyValue))
+            let data = Self.byteData(from: dataValue)
+            let code: [UInt8]
+            switch normalized {
+            case "HMACSHA1": code = Array(HMAC<Insecure.SHA1>.authenticationCode(for: data, using: key))
+            case "HMACSHA256": code = Array(HMAC<SHA256>.authenticationCode(for: data, using: key))
+            case "HMACSHA384": code = Array(HMAC<SHA384>.authenticationCode(for: data, using: key))
+            case "HMACSHA512": code = Array(HMAC<SHA512>.authenticationCode(for: data, using: key))
+            case "HMACMD5": code = Array(HMAC<Insecure.MD5>.authenticationCode(for: data, using: key))
+            default: return nil
+            }
+            return code.map { Int(Int8(bitPattern: $0)) }
+        }
+        let t2s: @convention(block) (Any?) -> String = { value in
+            guard let value, !(value is NSNull) else { return "" }
+            let text = Self.stringify(value)
+            guard !text.isEmpty else { return "" }
+            let mutable = NSMutableString(string: text)
+            if CFStringTransform(mutable, nil, "Traditional-Simplified" as CFString, false) { return mutable as String }
+            return text
+        }
+        let s2t: @convention(block) (Any?) -> String = { value in
+            guard let value, !(value is NSNull) else { return "" }
+            let text = Self.stringify(value)
+            guard !text.isEmpty else { return "" }
+            let mutable = NSMutableString(string: text)
+            if CFStringTransform(mutable, nil, "Simplified-Traditional" as CFString, false) { return mutable as String }
+            return text
+        }
+        let numberedChapter: @convention(block) (Any?) -> String = { value in
+            guard let value, !(value is NSNull) else { return "" }
+            return Self.numberedChapter(Self.stringify(value))
+        }
+        let openURL: @convention(block) (String) -> Void = { value in
+            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+                  scheme != "javascript" else { return }
+            Task { @MainActor in
+                #if canImport(UIKit)
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                #endif
+            }
+        }
         context.setObject(sleep, forKeyedSubscript: "__legadoSleep" as NSString)
         context.setObject(utf8Bytes, forKeyedSubscript: "__legadoUTF8Bytes" as NSString)
         context.setObject(utf8String, forKeyedSubscript: "__legadoUTF8String" as NSString)
         context.setObject(aes, forKeyedSubscript: "__legadoAES" as NSString)
+        context.setObject(cipher, forKeyedSubscript: "__legadoCipher" as NSString)
+        context.setObject(hmac, forKeyedSubscript: "__legadoHmac" as NSString)
+        context.setObject(t2s, forKeyedSubscript: "__legadoT2S" as NSString)
+        context.setObject(s2t, forKeyedSubscript: "__legadoS2T" as NSString)
+        context.setObject(numberedChapter, forKeyedSubscript: "__legadoToNumChapter" as NSString)
+        context.setObject(openURL, forKeyedSubscript: "__legadoOpenURL" as NSString)
         context.setObject(base64EncodeBytes, forKeyedSubscript: "__legadoBase64EncodeBytes" as NSString)
         context.setObject(base64DecodeBytes, forKeyedSubscript: "__legadoBase64DecodeBytes" as NSString)
         context.setObject(hexEncodeBytes, forKeyedSubscript: "__legadoHexEncodeBytes" as NSString)
@@ -1241,7 +1359,9 @@ public struct JavaScriptRuleEvaluator: Sendable {
               }
               function listOf(values) {
                 if (!Array.isArray(values)) return values;
+                if (values.__legadoList) return values;
                 Object.defineProperties(values, {
+                  __legadoList: {value: true},
                   get: {value: function (index) { return this[index]; }},
                   size: {value: function () { return this.length; }},
                   first: {value: function () { return this.length ? this[0] : null; }},
@@ -2226,13 +2346,21 @@ public struct JavaScriptRuleEvaluator: Sendable {
         delete java.__readElements;
         const collectionMethods = {};
         function isMarkup(value) {
+          if (value != null && typeof value === 'object' && Object.prototype.toString.call(value) === '[object String]') {
+            value = String(value);
+          }
           return typeof value === 'string' && /^\s*<(?:[a-z]|!|\?)/i.test(value);
         }
         function elementOf(value) {
           if (!Array.isArray(value)) return value;
           listOf(value);
-          if (value.every(isMarkup)) Object.defineProperties(value, collectionMethods);
-          else value.forEach(function (item) { if (Array.isArray(item)) elementOf(item); });
+          if (value.__legadoElements) return value;
+          if (value.every(isMarkup)) {
+            Object.defineProperties(value, collectionMethods);
+            Object.defineProperty(value, '__legadoElements', { value: true });
+          } else {
+            value.forEach(function (item) { if (Array.isArray(item)) elementOf(item); });
+          }
           return value;
         }
         function expose(method, apply) {
@@ -2266,9 +2394,41 @@ public struct JavaScriptRuleEvaluator: Sendable {
             return data;
           });
         });
-        [result, $, src].forEach(function (input) {
-          if (Array.isArray(input) && input.every(isMarkup)) elementOf(input);
-        });
+        (function (global) {
+          function adopt(name) {
+            var input = global[name];
+            if (input == null || typeof input === 'string') return;
+            if (Array.isArray(input)) {
+              var markup = input.length > 0;
+              for (var i = 0; i < input.length; i++) {
+                if (!isMarkup(input[i])) { markup = false; break; }
+              }
+              if (markup) {
+                var needsCopy = false;
+                for (var k = 0; k < input.length; k++) {
+                  if (typeof input[k] !== 'string') { needsCopy = true; break; }
+                }
+                if (needsCopy) {
+                  var normalized = [];
+                  for (var m = 0; m < input.length; m++) normalized.push(String(input[m]));
+                  global[name] = normalized;
+                  input = normalized;
+                }
+              }
+              elementOf(input);
+              return;
+            }
+            if (typeof input === 'object' && typeof input.length === 'number') {
+              var copy = [];
+              for (var j = 0; j < input.length; j++) copy.push(input[j]);
+              global[name] = copy;
+              elementOf(copy);
+            }
+          }
+          adopt('result');
+          adopt('$');
+          adopt('src');
+        })(typeof globalThis !== 'undefined' ? globalThis : this);
         java.__parseDocument = function (html) {
           const markup = String(html == null ? '' : html);
           const doc = elementOf([isMarkup(markup) ? markup : '<body>' + markup + '</body>']);
@@ -2336,75 +2496,238 @@ public struct JavaScriptRuleEvaluator: Sendable {
           function IvParameterSpec(bytes) {
             if (!(this instanceof IvParameterSpec)) return new IvParameterSpec(bytes);
             this.bytes = checkedBytes(bytes).slice();
-            if (this.bytes.length !== 16) throw new Error('AES IV must contain 16 bytes');
+            if (this.bytes.length !== 8 && this.bytes.length !== 16) throw new Error('Cipher IV must contain 8 or 16 bytes');
             Object.freeze(this.bytes);
             Object.freeze(this);
+          }
+          function normalizeTransformation(name) {
+            var text = NativeString(name == null || name === '' ? 'AES' : name).toUpperCase().replace(/\s+/g, '');
+            var parts = text.split('/');
+            var algorithm = parts[0];
+            if (algorithm === 'TRIPLEDES' || algorithm === '3DES') algorithm = 'DESEDE';
+            if (algorithm !== 'AES' && algorithm !== 'DES' && algorithm !== 'DESEDE') {
+              throw new Error('Unsupported transformation: ' + name);
+            }
+            var mode = parts.length > 1 ? parts[1] : 'ECB';
+            var padding = parts.length > 2 ? parts[2] : 'PKCS5PADDING';
+            if (mode !== 'ECB' && mode !== 'CBC') throw new Error('Unsupported cipher mode: ' + name);
+            if (padding !== 'PKCS5PADDING' && padding !== 'PKCS7PADDING' && padding !== 'NOPADDING') {
+              throw new Error('Unsupported cipher padding: ' + name);
+            }
+            return {name: algorithm + '/' + mode + '/' + padding, algorithm: algorithm, mode: mode};
+          }
+          function runCipher(transformation, operation, keyBytes, ivBytes, input) {
+            var result = __legadoCipher(transformation.name, operation, checkedBytes(keyBytes),
+              transformation.mode === 'CBC' ? (ivBytes || []) : null, input);
+            if (!Array.isArray(result)) throw new Error('Cipher operation failed: ' + transformation.name);
+            return result;
+          }
+          function hexToBytes(value) {
+            var text = NativeString(value).replace(/\s+/g, '');
+            if (text.length % 2 !== 0) return null;
+            var out = [];
+            for (var i = 0; i < text.length; i += 2) {
+              var byte = parseInt(text.substr(i, 2), 16);
+              if (isNaN(byte)) return null;
+              out.push(byte > 127 ? byte - 256 : byte);
+            }
+            return out;
+          }
+          function bytesToHex(value, upper) {
+            var text = '';
+            for (var i = 0; i < value.length; i++) {
+              var byte = value[i] & 0xff;
+              text += (byte < 16 ? '0' : '') + byte.toString(16);
+            }
+            return upper ? text.toUpperCase() : text;
+          }
+          function decodeWithEncoding(value, encoding) {
+            if (value == null) return [];
+            var spec = encoding == null ? '' : NativeString(encoding).toLowerCase();
+            var text = NativeString(value);
+            if (spec === 'hex') {
+              var bytes = hexToBytes(text);
+              if (!bytes) throw new Error('Invalid hex input');
+              return bytes;
+            }
+            if (spec === 'base64' || spec === 'base64url') {
+              var clean = text.replace(/-/g, '+').replace(/_/g, '/');
+              return __legadoBase64DecodeBytes(clean);
+            }
+            return __legadoUTF8Bytes(text);
+          }
+          function encodeWithEncoding(bytes, encoding) {
+            var spec = encoding == null ? '' : NativeString(encoding).toLowerCase();
+            if (spec === 'hex') return bytesToHex(bytes, false);
+            if (spec === 'base64') return __legadoBase64EncodeBytes(bytes);
+            return __legadoUTF8String(bytes);
+          }
+          function cryptoBytes(value) {
+            return typeof value === 'string' ? __legadoUTF8Bytes(value) : checkedBytes(value);
+          }
+          function symmetricSpec(transformation, key, iv, keyEncoding) {
+            var parsed = normalizeTransformation(transformation == null || transformation === '' ? 'AES' : transformation);
+            var secret = keyEncoding ? decodeWithEncoding(key, keyEncoding) : cryptoBytes(key);
+            var vector = (iv == null || iv === '') ? null : cryptoBytes(iv);
+            if (parsed.mode === 'CBC' && (!vector || vector.length === 0)) {
+              throw new Error('CBC IV required: ' + transformation);
+            }
+            return {transformation: parsed, key: secret, iv: vector};
+          }
+          function decryptBase64OrHex(data) {
+            if (typeof data !== 'string') return checkedBytes(data);
+            if (/^[0-9a-fA-F]+$/.test(data) && data.length % 2 === 0) {
+              var hex = hexToBytes(data);
+              if (hex) return hex;
+            }
+            return __legadoBase64DecodeBytes(data);
+          }
+          function decodeCipherString(data, transformation, key, iv, keyEncoding, outputEncoding) {
+            var spec = symmetricSpec(transformation, key, iv, keyEncoding);
+            var result = runCipher(spec.transformation, 2, spec.key, spec.iv, decryptBase64OrHex(data));
+            return encodeWithEncoding(result, outputEncoding);
+          }
+          function encodeCipherBase64(data, transformation, key, iv, keyIsBase64) {
+            var keyBytes = keyIsBase64 ? __legadoBase64DecodeBytes(NativeString(key)) : cryptoBytes(key);
+            var spec = symmetricSpec(transformation, keyBytes, iv);
+            var input = typeof data === 'string' ? __legadoUTF8Bytes(data) : checkedBytes(data);
+            return __legadoBase64EncodeBytes(runCipher(spec.transformation, 1, spec.key, spec.iv, input));
           }
           var Cipher = javaClass('Cipher', {
             ENCRYPT_MODE: 1,
             DECRYPT_MODE: 2,
             getInstance: function (algorithm) {
-              if (NativeString(algorithm).toUpperCase() !== 'AES/CBC/PKCS5PADDING') {
-                throw new Error('Unsupported Cipher algorithm: ' + algorithm);
-              }
+              var transformation = normalizeTransformation(algorithm);
               var key = null, iv = null, operation = null;
               return {
                 init: function (mode, spec, parameters) {
-                  if ((mode !== 1 && mode !== 2) || !(spec instanceof SecretKeySpec) ||
-                      spec.algorithm.toUpperCase() !== 'AES' || !(parameters instanceof IvParameterSpec)) {
-                    throw new TypeError('AES key, IV and cipher mode required');
+                  if ((mode !== 1 && mode !== 2) || !(spec instanceof SecretKeySpec)) {
+                    throw new TypeError('Cipher key and mode required');
                   }
-                  operation = mode; key = spec.key; iv = parameters.bytes;
+                  var declared = spec.algorithm.toUpperCase().replace(/-/g, '');
+                  if (declared !== transformation.algorithm) {
+                    throw new TypeError('Cipher key algorithm mismatch');
+                  }
+                  if (transformation.mode === 'CBC') {
+                    if (!(parameters instanceof IvParameterSpec)) throw new TypeError('Cipher IV required');
+                    iv = parameters.bytes;
+                  } else {
+                    iv = null;
+                  }
+                  operation = mode; key = spec.key;
                 },
                 doFinal: function (bytes) {
                   if (key === null) throw new Error('Cipher not initialized');
-                  var result = __legadoAES(operation, key, iv, checkedBytes(bytes));
-                  if (!Array.isArray(result)) throw new Error('AES/CBC operation failed');
-                  return result;
+                  return runCipher(transformation, operation, key, iv, checkedBytes(bytes));
                 }
               };
             }
           });
           java.createSymmetricCrypto = function (name, key, iv) {
-            var method = NativeString(name).toUpperCase();
-            var cbc = method === 'AES/CBC/PKCS5PADDING' || method === 'AES/CBC/PKCS7PADDING';
-            if (!cbc && !['AES', 'AES/ECB/PKCS5PADDING', 'AES/ECB/PKCS7PADDING'].includes(method)) {
-              throw new Error('Unsupported AES transformation: ' + name);
-            }
-            function bytes(value) {
-              return typeof value === 'string' ? __legadoUTF8Bytes(value) : checkedBytes(value);
-            }
-            var secret = bytes(key), vector = cbc ? bytes(iv) : null;
-            function transform(mode, input) {
-              var result = __legadoAES(mode, secret, vector, input);
-              if (!Array.isArray(result)) throw new Error('Invalid AES key, IV or input');
-              return result;
-            }
-            function encrypt(value) { return transform(1, bytes(value)); }
-            function decrypt(value) {
-              var input = typeof value === 'string' ? __legadoBase64DecodeBytes(value) : bytes(value);
-              return transform(2, input);
-            }
+            var spec = symmetricSpec(name, key, iv);
+            function encrypt(value) { return runCipher(spec.transformation, 1, spec.key, spec.iv, cryptoBytes(value)); }
+            function decrypt(value) { return runCipher(spec.transformation, 2, spec.key, spec.iv, decryptBase64OrHex(value)); }
             return {encrypt: encrypt, decrypt: decrypt,
                     encryptBase64: function (v) { return __legadoBase64EncodeBytes(encrypt(v)); },
                     decryptStr: function (v) { return __legadoUTF8String(decrypt(v)); }};
           };
+          java.aesBase64DecodeToString = function (str, key, transformation, iv, keyEncoding, outputEncoding) {
+            return decodeCipherString(str, transformation == null || transformation === '' ? 'AES/CBC/PKCS5Padding' : transformation,
+              key, iv, keyEncoding, outputEncoding);
+          };
+          java.aesBase64DecodeToByteArray = function (str, key, transformation, iv) {
+            var spec = symmetricSpec(transformation == null || transformation === '' ? 'AES/CBC/PKCS5Padding' : transformation, key, iv);
+            return runCipher(spec.transformation, 2, spec.key, spec.iv, __legadoBase64DecodeBytes(NativeString(str)));
+          };
+          java.aesDecodeToString = function (str, key, transformation, iv) {
+            return decodeCipherString(str, transformation == null || transformation === '' ? 'AES/CBC/PKCS5Padding' : transformation, key, iv);
+          };
+          java.aesDecodeArgsBase64Str = function (data, key, mode, padding, iv) {
+            return decodeCipherString(data, 'AES/' + NativeString(mode) + '/' + NativeString(padding),
+              __legadoBase64DecodeBytes(NativeString(key)), iv);
+          };
+          java.aesEncodeToString = java.aesDecodeToString;
+          java.aesEncodeToBase64String = function (data, key, transformation, iv) {
+            return encodeCipherBase64(data, transformation == null || transformation === '' ? 'AES/CBC/PKCS5Padding' : transformation, key, iv, false);
+          };
+          java.aesEncodeArgsBase64Str = function (data, key, mode, padding, iv) {
+            return encodeCipherBase64(data, 'AES/' + NativeString(mode) + '/' + NativeString(padding), key, iv, true);
+          };
+          java.aesEncodeToByteArray = function (data, key, transformation, iv) {
+            var spec = symmetricSpec(transformation == null || transformation === '' ? 'AES/CBC/PKCS5Padding' : transformation, key, iv);
+            return runCipher(spec.transformation, 1, spec.key, spec.iv, __legadoUTF8Bytes(NativeString(data)));
+          };
+          java.aesEncodeToBase64ByteArray = function (data, key, transformation, iv) {
+            return __legadoUTF8Bytes(java.aesEncodeToBase64String(data, key, transformation, iv));
+          };
+          java.desBase64DecodeToString = function (data, key, transformation, iv) {
+            return decodeCipherString(data, transformation == null || transformation === '' ? 'DES/CBC/PKCS5Padding' : transformation, key, iv);
+          };
+          java.desDecodeToString = java.desBase64DecodeToString;
+          java.desEncodeToString = function (data, key, transformation, iv) {
+            var spec = symmetricSpec(transformation == null || transformation === '' ? 'DES/CBC/PKCS5Padding' : transformation, key, iv);
+            return __legadoUTF8String(runCipher(spec.transformation, 1, spec.key, spec.iv, __legadoUTF8Bytes(NativeString(data))));
+          };
+          java.desEncodeToBase64String = function (data, key, transformation, iv) {
+            return encodeCipherBase64(data, transformation == null || transformation === '' ? 'DES/CBC/PKCS5Padding' : transformation, key, iv, false);
+          };
+          java.tripleDESEncodeBase64Str = function (data, key, mode, padding, iv) {
+            return encodeCipherBase64(data, 'DESede/' + NativeString(mode) + '/' + NativeString(padding), key, iv, false);
+          };
+          java.tripleDESDecodeStr = function (data, key, mode, padding, iv) {
+            return decodeCipherString(data, 'DESede/' + NativeString(mode) + '/' + NativeString(padding), key, iv);
+          };
+          java.tripleDESEncodeArgsBase64Str = function (data, key, mode, padding, iv) {
+            return encodeCipherBase64(data, 'DESede/' + NativeString(mode) + '/' + NativeString(padding), key, iv, true);
+          };
+          java.tripleDESDecodeArgsBase64Str = function (data, key, mode, padding, iv) {
+            return decodeCipherString(data, 'DESede/' + NativeString(mode) + '/' + NativeString(padding),
+              __legadoBase64DecodeBytes(NativeString(key)), iv);
+          };
+          function normalizeHmacName(algorithm) {
+            return NativeString(algorithm).toUpperCase().replace(/[^A-Z0-9]/g, '');
+          }
+          java.digestHex = function (data, algorithm) {
+            var bytes = __legadoDigest(NativeString(algorithm), __legadoUTF8Bytes(NativeString(data)));
+            if (!Array.isArray(bytes) || !bytes.length) throw new Error('Unsupported digest algorithm: ' + algorithm);
+            return bytesToHex(bytes, false);
+          };
+          java.digestBase64Str = function (data, algorithm) {
+            var bytes = __legadoDigest(NativeString(algorithm), __legadoUTF8Bytes(NativeString(data)));
+            if (!Array.isArray(bytes) || !bytes.length) throw new Error('Unsupported digest algorithm: ' + algorithm);
+            return __legadoBase64EncodeBytes(bytes);
+          };
+          java.HMacHex = function (data, algorithm, key) {
+            var bytes = __legadoHmac(normalizeHmacName(algorithm), __legadoUTF8Bytes(NativeString(key)),
+              __legadoUTF8Bytes(NativeString(data)));
+            if (!Array.isArray(bytes)) throw new Error('Unsupported HMAC algorithm: ' + algorithm);
+            return bytesToHex(bytes, false);
+          };
+          java.HMacBase64 = function (data, algorithm, key) {
+            var bytes = __legadoHmac(normalizeHmacName(algorithm), __legadoUTF8Bytes(NativeString(key)),
+              __legadoUTF8Bytes(NativeString(data)));
+            if (!Array.isArray(bytes)) throw new Error('Unsupported HMAC algorithm: ' + algorithm);
+            return __legadoBase64EncodeBytes(bytes);
+          };
           var Mac = javaClass('Mac', {
             getInstance: function (algorithm) {
-              if (NativeString(algorithm).toUpperCase() !== 'HMACSHA1') {
+              var normalized = normalizeHmacName(algorithm);
+              if (normalized.indexOf('HMAC') !== 0) {
                 throw new Error('Unsupported Mac algorithm: ' + algorithm);
               }
               var key = null;
               return {
                 init: function (spec) {
-                  if (!(spec instanceof SecretKeySpec) || spec.algorithm.toUpperCase() !== 'HMACSHA1') {
-                    throw new TypeError('HmacSHA1 SecretKeySpec required');
+                  if (!(spec instanceof SecretKeySpec)) {
+                    throw new TypeError('Hmac SecretKeySpec required');
                   }
                   key = spec.key;
                 },
                 doFinal: function (bytes) {
                   if (key === null) throw new Error('Mac not initialized');
-                  return __legadoHmacSHA1(key, checkedBytes(bytes));
+                  var result = __legadoHmac(normalized, key, checkedBytes(bytes));
+                  if (!Array.isArray(result)) throw new Error('Unsupported Mac algorithm: ' + algorithm);
+                  return result;
                 }
               };
             }
@@ -2821,6 +3144,22 @@ public struct JavaScriptRuleEvaluator: Sendable {
             java.io = packages.java.io;
             java.net = packages.java.net;
             java.nio = packages.java.nio;
+            java.t2s = function (value) { return __legadoT2S(value == null ? '' : NativeString(value)); };
+            java.s2t = function (value) { return __legadoS2T(value == null ? '' : NativeString(value)); };
+            java.toNumChapter = function (value) { return __legadoToNumChapter(value == null ? '' : value); };
+            java.openUrl = function (value) { __legadoOpenURL(value == null ? '' : NativeString(value)); };
+            java.sleep = function (milliseconds) { __legadoSleep(Number(milliseconds) || 0); };
+            java.base64Decoder = function (value) { return java.base64Decode(NativeString(value)); };
+            java.refreshTocUrl = function () { return null; };
+            java.reLoginView = function () { return null; };
+            java.reUiView = function () { return null; };
+            java.upLoginData = function () { return null; };
+            java.getThemeConfig = function () { return {}; };
+            java.searchBook = function () { return null; };
+            java.showBrowser = function (url) {
+              if (typeof java.startBrowser === 'function') return java.startBrowser(url == null ? '' : NativeString(url), '');
+              return null;
+            };
           }
           global.JavaImporter = Object.freeze(function () {
             var imported = Object.create(null);
@@ -2853,6 +3192,64 @@ public struct JavaScriptRuleEvaluator: Sendable {
           });
         })(this);
         """#
+
+    private static func numberedChapter(_ value: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "(第)(.+?)(章)") else { return value }
+        let fullRange = NSRange(value.startIndex..., in: value)
+        guard let match = regex.firstMatch(in: value, range: fullRange), match.numberOfRanges == 4,
+              let head = Range(match.range(at: 1), in: value),
+              let number = Range(match.range(at: 2), in: value),
+              let tail = Range(match.range(at: 3), in: value),
+              let parsed = parseChapterNumber(String(value[number])) else { return value }
+        return String(value[head]) + String(parsed) + String(value[tail])
+    }
+
+    private static func parseChapterNumber(_ raw: String) -> Int? {
+        let normalized = raw.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? raw
+        let compact = normalized.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !compact.isEmpty else { return nil }
+        if let value = Int(compact) { return value }
+        let digits: [Character: Int] = [
+            "零": 0, "〇": 0, "一": 1, "壹": 1, "二": 2, "贰": 2, "两": 2, "三": 3, "叁": 3,
+            "四": 4, "肆": 4, "五": 5, "伍": 5, "六": 6, "陆": 6, "七": 7, "柒": 7,
+            "八": 8, "捌": 8, "九": 9, "玖": 9
+        ]
+        let units: [Character: Int] = [
+            "十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000,
+            "万": 10_000, "萬": 10_000, "亿": 100_000_000, "億": 100_000_000
+        ]
+        let characters = Array(compact)
+        if characters.count > 1, characters.allSatisfy({ digits[$0] != nil }) {
+            var value = 0
+            for character in characters { value = value * 10 + (digits[character] ?? 0) }
+            return value
+        }
+        var total = 0
+        var section = 0
+        var number = 0
+        for (index, character) in characters.enumerated() {
+            if let digit = digits[character] {
+                if index > 0, index == characters.count - 1,
+                   let previous = units[characters[index - 1]], previous >= 100 {
+                    section += digit * previous / 10
+                } else {
+                    number = number * 10 + digit
+                }
+                continue
+            }
+            guard let unit = units[character] else { return nil }
+            if unit >= 10_000 {
+                section = (section + number) * unit
+                total += section
+                section = 0
+                number = 0
+            } else {
+                section += (number == 0 ? 1 : number) * unit
+                number = 0
+            }
+        }
+        return total + section + number
+    }
 
     private static func formURLEncode(_ value: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._*"))

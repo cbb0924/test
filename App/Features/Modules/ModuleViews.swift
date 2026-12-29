@@ -68,6 +68,7 @@ private struct ModuleCardButton: View {
 /// Module switcher reached from 我的 → 切换模块 in every module.
 struct ModuleSwitcherView: View {
     @AppStorage(AppModule.storageKey) private var activeModuleRaw = AppModule.reader.rawValue
+    @AppStorage(AppModule.restoreLastModuleKey) private var restoreLastModule = false
 
     private var current: AppModule {
         AppModule(rawValue: activeModuleRaw) ?? .reader
@@ -76,6 +77,30 @@ struct ModuleSwitcherView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle(isOn: $restoreLastModule) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("启动时恢复上次模块")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text(restoreLastModule
+                                 ? "下次打开 App 会直接进入上次使用的模块。"
+                                 : "已关闭：每次打开 App 都默认进入阅读 App。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(SwitchToggleStyle(tint: ReadingTheme.toggleTint))
+                    .accessibilityIdentifier("module.restoreLastOnLaunch")
+                }
+                .padding(14)
+                .background {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(ReadingTheme.surface)
+                        .shadow(color: .black.opacity(0.04), radius: 10, y: 5)
+                }
+
                 ForEach(AppModule.allCases) { module in
                     ModuleCardButton(module: module, isActive: module == current) {
                         AppModuleCoordinator.activate(module)

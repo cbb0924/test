@@ -3,6 +3,20 @@ import Testing
 @testable import LegadoCore
 
 struct BookSourceSwitchServiceTests {
+    @Test func searchBookWordCountDisplayFormatsCounts() {
+        var book = SearchBook(bookURL: "https://example.test/b/1", origin: "o", originName: "n", type: 0, name: "测试")
+        book.wordCount = "1,234,567"
+        #expect(book.wordCountDisplay == "123.5万字")
+        book.wordCount = "12.5万字"
+        #expect(book.wordCountDisplay == "12.5万字")
+        book.wordCount = "1234字"
+        #expect(book.wordCountDisplay == "1234字")
+        book.wordCount = "连载中"
+        #expect(book.wordCountDisplay == nil)
+        book.wordCount = nil
+        #expect(book.wordCountDisplay == nil)
+    }
+
     @Test(arguments: ["第十二章 归途", "第１２章 · 归途", "12、归途", "第十二章"])
     func recoversOnlyVerifiedChapterAndReportsProgress(title: String) async throws {
         var book = Book(bookUrl: "original", name: "旅途", author: "李文", origin: "original")

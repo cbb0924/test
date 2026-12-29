@@ -147,17 +147,28 @@ public actor BookUpdateCoordinator {
             return .init(book: book, chapters: old, addedChapterCount: 0, diagnostics: prepared.diagnostics, refreshed: false)
         }
         let loaded = await loader.loadChapters(book: prepared.book, source: source, maxPages: maxPages)
-        let diagnostics = prepared.diagnostics + loaded.diagnostics
-        guard !Task.isCancelled, !loaded.chapters.isEmpty,
-              !loaded.diagnostics.contains(where: { $0.severity == .error }) else {
+        guard !Task.isCancelled, !loaded.chapters.isEmpty else {
             return .init(
                 book: book,
                 chapters: old,
                 addedChapterCount: 0,
-                diagnostics: diagnostics,
+                diagnostics: prepared.diagnostics + loaded.diagnostics,
                 refreshed: false
             )
         }
+        // A later TOC page failing must not discard chapters already parsed from
+        // the first page; keep them and surface the page error as a warning.
+        let loadedDiagnostics = loaded.diagnostics.map { diagnostic -> RuleDiagnostic in
+            guard diagnostic.severity == .error else { return diagnostic }
+            var downgraded = diagnostic
+            downgraded.severity = .warning
+            if !downgraded.code.hasSuffix(".partial") {
+                downgraded.code += ".partial"
+                downgraded.message = "部分目录页加载异常：" + downgraded.message
+            }
+            return downgraded
+        }
+        let diagnostics = prepared.diagnostics + loadedDiagnostics
         var result = merger.merge(
             book: prepared.book,
             oldChapters: old,

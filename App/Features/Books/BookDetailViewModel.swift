@@ -239,10 +239,31 @@ final class BookDetailViewModel: ObservableObject {
         }
 
         state = .findingSource
-        let suggestion = await sourceSwitchService.firstAvailableSource(for: book, sources: sources)
+        let suggestion = await quickSourceSuggestion(for: book, sources: sources)
         guard acceptsLoad(generation) else { return }
         suggestedSource = suggestion
         state = .failed
+    }
+
+    /// Bounded automatic source suggestion: probe only a small pool and stop
+    /// after a short window so a broken source never leaves the page spinning.
+    private func quickSourceSuggestion(for book: Book, sources: [BookSource]) async -> AvailableBookSource? {
+        let pool = Array(sources.filter { source in
+            source.enabled && source.id != book.origin && source.bookSourceType == book.type
+                && source.searchUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        }.prefix(18))
+        guard !pool.isEmpty else { return nil }
+        let service = sourceSwitchService
+        return await withTaskGroup(of: AvailableBookSource?.self) { group in
+            group.addTask { await service.firstAvailableSource(for: book, sources: pool) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func acceptsLoad(_ generation: Int) -> Bool {

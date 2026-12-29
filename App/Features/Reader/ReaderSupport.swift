@@ -244,11 +244,52 @@ struct ReaderMenuDismissShape: Shape {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
             scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         } else {
+            if mask == .portrait {
+                UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+            } else if mask == .landscape || mask == .landscapeLeft || mask == .landscapeRight {
+                UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
+            }
             UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
     static func restoreApplicationDefault() { apply("0") }
+
+    /// Video pages may rotate freely regardless of the reader's text orientation setting.
+    static func beginVideoOrientation() {
+        supportedOrientations = .allButUpsideDown
+        guard let scene = activeScene else { return }
+        if #available(iOS 16.0, *) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+            scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        } else {
+            UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    static func toggleVideoOrientation(landscape: Bool) {
+        apply(landscape ? "1" : "2")
+    }
+
+    /// Leaving the video page returns to portrait and re-allows normal app rotation.
+    static func endVideoOrientation() {
+        supportedOrientations = .allButUpsideDown
+        guard let scene = activeScene else { return }
+        if #available(iOS 16.0, *) {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            scene.windows.first?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        } else {
+            UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
+    }
+
+    private static var activeScene: UIWindowScene? {
+        UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive })
+    }
 }
 
 /// A seek can start anywhere on the track. The release location is authoritative

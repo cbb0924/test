@@ -6,6 +6,16 @@ import UIKit
 import LegadoCore
 #endif
 
+private struct VideoQualityOption: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let peakBitRate: Double
+    let height: Int
+    let bandwidth: Int
+
+    static let auto = VideoQualityOption(id: "auto", title: "自动", peakBitRate: 0, height: 0, bandwidth: 0)
+}
+
 /// Owns video playback for `bookSourceType == 4` sources: resolves the current
 /// episode's stream URL with headers, drives `AVPlayer`, persists position and
 /// advances episodes. Mirrors `ReaderAudioSession`'s lifecycle so switching
@@ -23,8 +33,12 @@ private final class ReaderVideoSession: ObservableObject {
     @Published private(set) var isLive = false
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
+    @Published private(set) var qualityOptions: [VideoQualityOption] = [.auto]
+    @Published private(set) var selectedQualityID = VideoQualityOption.auto.id
+    @Published private(set) var currentQualityTitle = VideoQualityOption.auto.title
 
     private var loadTask: Task<Void, Never>?
+    private var qualityTask: Task<Void, Never>?
     private var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
@@ -65,6 +79,11 @@ private final class ReaderVideoSession: ObservableObject {
         saveProgress(force: true)
         loadTask?.cancel()
         loadTask = nil
+        qualityTask?.cancel()
+        qualityTask = nil
+        qualityOptions = [.auto]
+        selectedQualityID = VideoQualityOption.auto.id
+        currentQualityTitle = VideoQualityOption.auto.title
         removeObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -92,6 +111,15 @@ private final class ReaderVideoSession: ObservableObject {
     }
 
     func retry() { load() }
+
+    func selectQuality(_ option: VideoQualityOption) {
+        selectedQualityID = option.id
+        currentQualityTitle = option.title
+        // HLS uses adaptive bitrate by default (0). Capping to a variant's
+        // bandwidth keeps the selected resolution while AVPlayer still adjusts
+        // down when the network cannot sustain it.
+        player.currentItem?.preferredPeakBitRate = option.peakBitRate
+    }
 
     func pauseForBackground() {
         player.pause()
@@ -234,6 +262,13 @@ private final class ReaderVideoSession: ObservableObject {
         let asset = AVURLAsset(url: stream.url, options: options)
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 5
+        item.preferredPeakBitRate = 0
+        item.preferredMaximumResolution = .zero
+        qualityTask?.cancel()
+        qualityTask = nil
+        qualityOptions = [.auto]
+        selectedQualityID = VideoQualityOption.auto.id
+        currentQualityTitle = VideoQualityOption.auto.title
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.new, .initial]) { [weak self] item, _ in
             let status = item.status
@@ -255,6 +290,9 @@ private final class ReaderVideoSession: ObservableObject {
         }
         player.replaceCurrentItem(with: item)
         isLoading = true
+        qualityTask = Task { [weak self] in
+            await self?.loadQualities(from: stream)
+        }
         Task { [weak self] in
             // Wait for the item to become ready before seeking and playing so
             // HLS streams start at the saved position instead of the beginning.
@@ -273,6 +311,115 @@ private final class ReaderVideoSession: ObservableObject {
             self.isLoading = false
             self.player.play()
         }
+    }
+
+    private func loadQualities(from stream: ResolvedVideoStream) async {
+        let lowercased = stream.url.absoluteString.lowercased()
+        guard lowercased.hasPrefix("http"), lowercased.contains(".m3u8") else { return }
+        var request = URLRequest(url: stream.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+        for (name, value) in stream.headers { request.setValue(value, forHTTPHeaderField: name) }
+        do {
+            let (data, _) = try await URLSession.shared.data(for: request)
+            try Task.checkCancellation()
+            guard data.count <= 512 * 1_024,
+                  let text = String(data: data, encoding: .utf8),
+                  text.contains("#EXTM3U"), text.contains("#EXT-X-STREAM-INF") else { return }
+            let options = Self.parseQualities(text)
+            guard options.count > 1, active else { return }
+            qualityOptions = [.auto] + options
+            selectedQualityID = VideoQualityOption.auto.id
+            currentQualityTitle = VideoQualityOption.auto.title
+            player.currentItem?.preferredPeakBitRate = 0
+        } catch {
+            // Quality probing is best-effort; adaptive playback continues.
+        }
+    }
+
+    private static func parseQualities(_ text: String) -> [VideoQualityOption] {
+        var options: [VideoQualityOption] = []
+        var seen = Set<String>()
+        var titles = Set<String>()
+        var pending: (bandwidth: Int, width: Int, height: Int, name: String?)?
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let attributes = String(line.dropFirst("#EXT-X-STREAM-INF:".count))
+                var bandwidth = 0
+                var width = 0
+                var height = 0
+                var name: String?
+                for field in splitAttributes(attributes) {
+                    let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                    guard pair.count == 2 else { continue }
+                    let key = pair[0].trimmingCharacters(in: .whitespaces).uppercased()
+                    let value = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+                    switch key {
+                    case "BANDWIDTH":
+                        bandwidth = Int(value) ?? 0
+                    case "RESOLUTION":
+                        let parts = value.lowercased().split(whereSeparator: { $0 == "x" || $0 == "*" })
+                        if parts.count == 2 {
+                            width = Int(parts[0]) ?? 0
+                            height = Int(parts[1]) ?? 0
+                        }
+                    case "NAME":
+                        if !value.isEmpty { name = value }
+                    default:
+                        break
+                    }
+                }
+                pending = (bandwidth, width, height, name)
+            } else if !line.isEmpty, !line.hasPrefix("#"), let variant = pending {
+                pending = nil
+                let identifier = "\(variant.bandwidth)-\(variant.width)-\(variant.height)-\(variant.name ?? "")"
+                guard seen.insert(identifier).inserted else { continue }
+                let baseTitle: String
+                if variant.height > 0 {
+                    baseTitle = "\(variant.height)P"
+                } else if let name = variant.name {
+                    baseTitle = name
+                } else if variant.bandwidth > 0 {
+                    baseTitle = "\(max(variant.bandwidth / 1_000, 1)) kbps"
+                } else {
+                    baseTitle = "线路 \(options.count + 1)"
+                }
+                var title = baseTitle
+                if titles.contains(title) {
+                    let rate = variant.bandwidth > 0 ? " · \(max(variant.bandwidth / 1_000, 1))k" : " · \(options.count + 1)"
+                    title = baseTitle + rate
+                }
+                titles.insert(title)
+                options.append(VideoQualityOption(id: identifier, title: title,
+                                                  peakBitRate: Double(variant.bandwidth),
+                                                  height: variant.height, bandwidth: variant.bandwidth))
+            }
+        }
+        return options.sorted { lhs, rhs in
+            if lhs.height != rhs.height { return lhs.height > rhs.height }
+            return lhs.bandwidth > rhs.bandwidth
+        }
+    }
+
+    private static func splitAttributes(_ text: String) -> [String] {
+        var fields: [String] = []
+        var current = ""
+        var inQuotes = false
+        for character in text {
+            if character == "\"" {
+                inQuotes.toggle()
+                current.append(character)
+                continue
+            }
+            if character == ",", !inQuotes {
+                fields.append(current)
+                current = ""
+                continue
+            }
+            current.append(character)
+        }
+        if !current.isEmpty { fields.append(current) }
+        return fields.filter { !$0.isEmpty }
     }
 
     private func saveProgress(force: Bool = false) {
@@ -308,17 +455,40 @@ struct ReaderVideoView: View {
     }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            VStack(spacing: 0) {
-                topBar
-                playerArea
-                bottomBar
+        GeometryReader { proxy in
+            let landscape = proxy.size.width > proxy.size.height
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if landscape {
+                    playerArea
+                        .ignoresSafeArea()
+                    VStack(spacing: 0) {
+                        topBar(landscape: true)
+                            .background(
+                                LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
+                                               startPoint: .top, endPoint: .bottom)
+                            )
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        topBar(landscape: false)
+                        playerArea
+                        bottomBar
+                    }
+                }
             }
         }
+        .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .onAppear { session.start() }
-        .onDisappear { session.stop(onFinish: onFinish) }
+        .onAppear {
+            session.start()
+            ReaderScreenOrientation.beginVideoOrientation()
+        }
+        .onDisappear {
+            ReaderScreenOrientation.endVideoOrientation()
+            session.stop(onFinish: onFinish)
+        }
         .onChange(of: phase) { phase in
             if phase == .background { session.pauseForBackground() }
         }
@@ -326,7 +496,7 @@ struct ReaderVideoView: View {
         .accessibilityIdentifier("reader.video")
     }
 
-    private var topBar: some View {
+    private func topBar(landscape: Bool) -> some View {
         HStack(spacing: 10) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.backward")
@@ -357,6 +527,42 @@ struct ReaderVideoView: View {
                     .background(Color.red.opacity(0.85), in: Capsule())
                     .accessibilityLabel("直播")
             }
+            if session.qualityOptions.count > 1 {
+                Menu {
+                    ForEach(session.qualityOptions) { option in
+                        Button {
+                            session.selectQuality(option)
+                        } label: {
+                            if option.id == session.selectedQualityID {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(session.currentQualityTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(.white.opacity(0.14), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .accessibilityLabel("清晰度 \(session.currentQualityTitle)")
+            }
+            Button {
+                ReaderScreenOrientation.toggleVideoOrientation(landscape: landscape)
+            } label: {
+                Image(systemName: landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(.white.opacity(0.14), in: Circle())
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             Button { showsEpisodes = true } label: {
                 Label("选集", systemImage: "list.bullet")
                     .labelStyle(.iconOnly)

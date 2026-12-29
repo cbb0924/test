@@ -25,8 +25,13 @@ struct RootTabView: View {
     @ObservedObject private var listeningManager = ListeningSessionManager.shared
     @State private var wasInBackground = false
 
+    private static let applyLaunchModuleOnce: Void = {
+        UserDefaults.standard.set(AppModule.launchModule().rawValue, forKey: AppModule.storageKey)
+    }()
+
     init(incomingBackupURL: Binding<URL?> = .constant(nil)) {
         _incomingBackupURL = incomingBackupURL
+        _ = Self.applyLaunchModuleOnce
         let arguments = ProcessInfo.processInfo.arguments
         let requested = arguments.firstIndex(of: "-uiDemoTab")
             .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
@@ -1997,33 +2002,55 @@ private struct SearchBookRow: View {
             )
             VStack(alignment: .leading, spacing: 6) {
                 Text(book.name).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
-                Text(book.author.isEmpty ? "未知作者" : book.author)
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(book.author.isEmpty ? "未知作者" : book.author)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let wordCount = book.wordCountDisplay {
+                        BookWordCountBadge(text: wordCount)
+                    }
+                }
                 if let latest = book.latestChapterTitle, !latest.isEmpty {
                     Text(latest)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                HStack(spacing: 6) {
-                    Text(book.origins.count > 1 ? "\(book.origins.count) 个来源" : book.originName)
-                        .lineLimit(1)
-                    if let wordCount = book.wordCount, !wordCount.isEmpty {
-                        Text("·")
-                        Text(wordCount).lineLimit(1)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                Text(book.origins.count > 1 ? "\(book.origins.count) 个来源" : book.originName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
         }
         .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
             Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
                 .padding(.leading, 66)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Small capsule showing how many words a book has in source lists.
+struct BookWordCountBadge: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "text.alignleft")
+                .font(.system(size: 8, weight: .semibold))
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .monospacedDigit()
+        }
+        .foregroundStyle(ReadingTheme.accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(ReadingTheme.accentSoft, in: Capsule())
+        .accessibilityLabel("字数 \(text)")
     }
 }
 

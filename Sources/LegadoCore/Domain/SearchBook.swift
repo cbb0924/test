@@ -22,6 +22,40 @@ public struct SearchBook: Codable, Hashable, Identifiable, Sendable {
     public var variables: [String: String]
 
     public var id: String { bookURL }
+
+    /// Short human-readable word count label for list badges, e.g. "123.4万字".
+    public var wordCountDisplay: String? {
+        guard let raw = wordCount?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let normalized = raw
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "，", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        let numericPart = normalized
+            .replacingOccurrences(of: "字", with: "")
+            .replacingOccurrences(of: "万字", with: "万")
+        if numericPart.contains("万") {
+            let value = numericPart.replacingOccurrences(of: "万", with: "")
+            guard let number = Double(value), number > 0 else { return normalized.hasSuffix("字") ? normalized : normalized + "字" }
+            return Self.formatWordCount(number * 10_000)
+        }
+        if let number = Int(numericPart), number > 0 {
+            return Self.formatWordCount(Double(number))
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.contains("字") ? trimmed : nil
+    }
+
+    private static func formatWordCount(_ count: Double) -> String {
+        if count >= 10_000 {
+            let value = (count / 10_000 * 10).rounded() / 10
+            let text = value.truncatingRemainder(dividingBy: 1) == 0
+                ? String(format: "%.0f", value)
+                : String(format: "%.1f", value)
+            return text + "万字"
+        }
+        return String(format: "%.0f字", count)
+    }
+
     public var variable: String? {
         get {
             guard !variables.isEmpty, let data = try? JSONEncoder().encode(variables) else { return nil }

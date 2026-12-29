@@ -10,6 +10,14 @@ enum AppModule: String, CaseIterable, Identifiable, Sendable {
     case extensionApp
 
     static let storageKey = "activeAppModule"
+    /// When off (default), every launch starts in the reader module even if a
+    /// different module was active before quitting.
+    static let restoreLastModuleKey = "module.restoreLastOnLaunch"
+
+    static func launchModule(defaults: UserDefaults = .standard) -> AppModule {
+        guard defaults.bool(forKey: restoreLastModuleKey) else { return .reader }
+        return AppModule(rawValue: defaults.string(forKey: storageKey) ?? "") ?? .reader
+    }
 
     var id: String { rawValue }
 

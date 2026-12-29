@@ -142,10 +142,35 @@ struct JavaScriptRuleEvaluatorTests {
         #expect(value.value.stringValue == "第一段正文\n第二段正文。|uB3e+ZcJb8o8pStt5rXNGONNFrAK5INFVB+WH+YdxgC/+CbXYZApQvQ2GK2xxkx3")
     }
 
+    @Test func supportsLegacyCryptoDigestAndChapterHelpersUsedBySources() throws {
+        let script = #"""
+            [
+              java.aesBase64DecodeToString('wNluqKiALK4Y/y1bp7FFPQ==', 'Pxga!h*e4@T8xfOm', 'AES/CBC/PKCS5Padding', 'E&z!EHGLd$fli*8R'),
+              java.aesBase64DecodeToString('6cmpPt/BU/cmCcJpH3yjuQ==', '00112233445566778899aabbccddeeff', 'AES/CBC/PKCS5Padding', 'JoN8Ypjqti3hAnyZ', 'hex', 'utf8'),
+              java.createSymmetricCrypto('AES/CBC/PKCS5Padding', '1234567890123456', 'abcdef0123456789').decryptStr('m0/5cMomOqX1ISYwyQ5U4A=='),
+              java.digestHex('abc', 'SHA-1'),
+              java.digestHex('abc', 'sha-256'),
+              java.HMacBase64('data', 'HMAC-SHA1', 'key'),
+              java.tripleDESEncodeBase64Str('device||||||1||999|1234', '0821CAAD409B84020821CAAD', 'CBC', 'PKCS5Padding', String.fromCharCode(0, 0, 0, 0, 0, 0, 0, 0)),
+              java.toNumChapter('第一百零二章 测试'),
+              typeof java.refreshTocUrl
+            ].join('|')
+            """#
+        let value = try JavaScriptRuleEvaluator().evaluate(script: script, result: .null, executionContext: .init())
+        #expect(value.value.stringValue == [
+            "正文正文", "磨铁内容", "hello 世界",
+            "a9993e364706816aba3e25717850c26c9cd0d89d",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "EEFSxb/coHvGM+69RhmfAlXJ9J0=",
+            "GxWWCa8oQmihXw7JW2ge80nl8Nx94gmE",
+            "第102章 测试", "function"
+        ].joined(separator: "|"))
+    }
+
     @Test func javaCipherRejectsInvalidInputsAndUnsupportedPackageImports() throws {
         for script in [
             "var i = new JavaImporter(); i.importPackage(Packages.java.io);",
-            "Packages.javax.crypto.Cipher.getInstance('DES/ECB/NoPadding');",
+            "Packages.javax.crypto.Cipher.getInstance('AES/GCM/NoPadding');",
             "var i = new JavaImporter(Packages.java.lang, Packages.javax.crypto.spec, Packages.javax.crypto); with(i) { var c = Cipher.getInstance('AES/CBC/PKCS5Padding'); c.init(2, SecretKeySpec(String('short').getBytes(), 'AES'), IvParameterSpec(String('0123456789abcdef').getBytes())); c.doFinal([1, 2, 3]); }"
         ] {
             #expect(throws: RuleEngineError.self) {

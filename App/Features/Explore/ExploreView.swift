@@ -8,6 +8,7 @@ struct ExploreView: View {
     @State private var loginSource: BookSource?
     @State private var searchSource: BookSource?
     @State private var pendingDeletion: SourceCatalogIndex.Entry?
+    @State private var rowFrames = ExploreRowFrameStore()
 
     private var exploreEntries: [SourceCatalogIndex.Entry] {
         sourceLibrary.catalogIndex.exploreEntries
@@ -33,6 +34,14 @@ struct ExploreView: View {
                                     ExploreSourceRow(entry: entry, position: index)
                                 }
                                 .buttonStyle(.plain)
+                                .background {
+                                    GeometryReader { proxy in
+                                        let frame = proxy.frame(in: .named("exploreRoot"))
+                                        Color.clear
+                                            .onAppear { rowFrames.set(frame, for: entry.id) }
+                                            .onChange(of: frame) { newFrame in rowFrames.set(newFrame, for: entry.id) }
+                                    }
+                                }
                                 .contextMenu { sourceMenu(for: entry) }
                             }
                         }
@@ -44,6 +53,7 @@ struct ExploreView: View {
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
         }
+        .coordinateSpace(name: "exploreRoot")
         .accessibilityIdentifier("explore.scroll")
         .background {
             ReadingTheme.canvas.ignoresSafeArea()
@@ -87,24 +97,84 @@ struct ExploreView: View {
             }
             .environmentObject(sourceLibrary)
         }
-        .confirmationDialog(
-            "删除书源《\(pendingDeletion?.name ?? "")》？",
-            isPresented: Binding(
-                get: { pendingDeletion != nil },
-                set: { if !$0 { pendingDeletion = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingDeletion
-        ) { entry in
-            Button("删除书源", role: .destructive) {
-                pendingDeletion = nil
-                Task { await sourceLibrary.remove(sourceIDs: [entry.id]) }
+        .overlay {
+            if let entry = pendingDeletion {
+                deleteConfirmation(for: entry)
             }
-            Button("取消", role: .cancel) { pendingDeletion = nil }
-        } message: { _ in
-            Text("删除后该书的发现入口与搜索规则会一并移除，且无法恢复。")
         }
         .navigationBarHidden(true)
+    }
+
+    @ViewBuilder
+    private func deleteConfirmation(for entry: SourceCatalogIndex.Entry) -> some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let anchor = rowFrames.frame(for: entry.id)
+            let cardWidth = min(312, max(240, size.width - 32))
+            let cardHeight: CGFloat = 164
+            let proposedCenterX = anchor?.midX ?? size.width / 2
+            let anchorBottom = anchor?.maxY ?? (size.height / 2)
+            let anchorTop = anchor?.minY ?? (size.height / 2)
+            let fitsBelow = anchorBottom + 10 + cardHeight <= size.height - 12
+            let originY = fitsBelow ? anchorBottom + 10 : max(anchorTop - 10 - cardHeight, 12)
+            let originX = min(max(proposedCenterX - cardWidth / 2, 16), max(size.width - cardWidth - 16, 16))
+            ZStack(alignment: .topLeading) {
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { pendingDeletion = nil }
+                    .accessibilityLabel("关闭删除确认")
+                deleteCard(for: entry)
+                    .frame(width: cardWidth)
+                    .offset(x: originX, y: originY)
+            }
+        }
+    }
+
+    private func deleteCard(for entry: SourceCatalogIndex.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("删除书源《\(entry.name)》？")
+                .font(.headline)
+                .foregroundStyle(ReadingTheme.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("删除后该书的发现入口与搜索规则会一并移除，且无法恢复。")
+                .font(.caption)
+                .foregroundStyle(ReadingTheme.ink.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("取消") { pendingDeletion = nil }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ReadingTheme.ink)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("explore.delete.cancel")
+                Button("删除书源") {
+                    pendingDeletion = nil
+                    Task { await sourceLibrary.remove(sourceIDs: [entry.id]) }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("explore.delete.confirm")
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(ReadingTheme.surface)
+                .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(ReadingTheme.separator, lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("explore.deleteConfirm")
     }
 
     /// Long-press actions mirroring Android's explore source popup menu.
@@ -305,6 +375,19 @@ private struct ExploreSourceRow: View {
                 .shadow(color: .black.opacity(0.035), radius: 12, y: 6)
         }
         .contentShape(RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+@MainActor
+private final class ExploreRowFrameStore {
+    private var frames: [String: CGRect] = [:]
+
+    func set(_ frame: CGRect, for id: String) {
+        frames[id] = frame
+    }
+
+    func frame(for id: String) -> CGRect? {
+        frames[id]
     }
 }
 
@@ -907,10 +990,15 @@ private struct ExploreBookRow: View {
                     .font(.body.weight(.medium))
                     .foregroundStyle(ReadingTheme.ink)
                     .lineLimit(2)
-                Text(book.author.isEmpty ? "未知作者" : book.author)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(book.author.isEmpty ? "未知作者" : book.author)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let wordCount = book.wordCountDisplay {
+                        BookWordCountBadge(text: wordCount)
+                    }
+                }
                 if let kind = book.kind, !kind.isEmpty {
                     Text(kind)
                         .font(.caption)
@@ -931,9 +1019,11 @@ private struct ExploreBookRow: View {
                 .padding(.top, 4)
         }
         .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
             Rectangle().fill(ReadingTheme.separator).frame(height: 0.5)
                 .padding(.leading, 65)
         }
+        .contentShape(Rectangle())
     }
 }

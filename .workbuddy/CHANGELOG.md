@@ -22,7 +22,7 @@
   - `Sources/LegadoCore/RuleEngine/RhinoScriptCompatibility.swift`（新建）、`EmbeddedCryptoJS.swift`（新建）、`JavaScriptRuleEvaluator.swift`、`Sources/LegadoCore/Explore/BookExploreService.swift`
   - `Tests/LegadoCoreTests/MediaLibraryTests.swift`、`JavaScriptRuleEvaluatorTests.swift`、`BookExploreServiceTests.swift`、`Legado.xcodeproj/project.pbxproj`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动及新增文件无尾随空格、`git diff --check` 通过；原型算法对 537 条书源全量脚本验证：仅 6 个脚本发生改动且均由语法错误变为 Node 可解析，其余脚本保持原样；`Legado.xcodeproj/project.pbxproj` 已登记新增的 `RhinoScriptCompatibility.swift`、`EmbeddedCryptoJS.swift` 及前序 `CacheActivityCenter.swift`、`CacheStatusOverlay.swift`；本机为 Windows 无 Xcode，新增 Swift 单测与功能需以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `2a23902`，GitHub Actions `Build IPA` [run #29](https://github.com/cbb0924/test/actions/runs/52758857012) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `704cfd5262367fc461f459eb621fcd68edd3e7cfdbfe80cec74c5ec9b8f7d4c0`）。
 
 ## 2026-12-30（歌单返回修复 + AES-128 加密 HLS 缓存 + 文件夹置顶与滑动删除动画 + 滚动条去白杠 + 全局侧边栏）
 

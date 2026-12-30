@@ -2,6 +2,29 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（我的设置搜索 + 侧边功能栏 + 阅读悬浮栏优化 + 自绘可拖动滚动条 + 音乐列表循环默认）
+
+- **类型**：功能 / 体验优化 / 性能与耗电优化
+- **改动摘要**：
+  1. 「我的」页签新增设置搜索框（`profile.searchField`）：支持按标题、分类与关键词搜索设置项，覆盖阅读设置、外观、在线朗读、书签、阅读记录、侧边功能栏、书源管理、规则订阅、替换净化、AI 净化、MCP 与局域网服务、TXT 目录规则、文件管理、备份、整书离线、媒体同时播放、其他设置、关于与切换模块等，点击结果直接进入对应设置页；新增独立「外观」设置页与「界面与工具 → 侧边功能栏」入口。
+  2. 移除底部常驻音乐悬浮栏，避免遮挡页面内容；阅读正文（`ReaderVisibilityState`）时隐藏朗读悬浮栏与侧边栏把手，退出阅读后恢复；侧边栏把手在音乐 / 朗读播放时显示对应小图标作为播放指示。
+  3. 新增 App 级侧边功能栏 `AppSidebarHost`：左右边缘小把手可上下拖动、自由换边并自动吸附最近一侧，向内滑动或轻点展开面板；面板宽度适中，不设置全屏手势，不拦截页面左右滑动与返回操作；不同模块显示不同信息（阅读模块显示书架 / 书源 / 替换规则统计与音乐、朗读快捷控制；网络与拓展模块显示已配置站点；红果模块显示模块信息），阅读模块可直接打开音乐播放页、切换播放模式、暂停 / 停止或打开朗读；面板底部可进入「侧边功能栏」设置页。
+  4. 侧边栏性能采样低频且按需：仅在面板展开时通过 `.task` 运行，面板关闭立即停止；固定 3 秒采样一次，并只对已开启的网速 / CPU / 内存项目采样；基础开关在「我的 → 其他设置 → 媒体与界面 → 侧边功能栏」及独立设置页中配置（启用、显示网速、资源占比、内存消耗、媒体快捷控制、恢复默认位置）。
+  5. 音乐播放页进度条改为自绘 `AudioSeekBar`：加粗轨道与更大的可拖动圆点，使用高优先级横向拖动手势，拖动实时预览时间、松手跳转，解决原生 Slider 在滚动容器中拖动无反应的问题。
+  6. 封装自绘可拖动滚动条 `DraggableScrollBarModel` / `DraggableScrollBarOverlay`：通过 KVO 跟踪 SwiftUI ScrollView 底层 `UIScrollView`，加粗滑块（宽 10 / 拖动 13，最小高度 48）并支持按住拖动定位；已应用于发现页书源列表、发现书源内容页、发现书源搜索页、书籍详情页与搜索结果页，同时隐藏原生细滚动条。
+  7. 音乐默认播放模式改为列表循环（列表播完自动回到第一首），并对旧版本默认的顺序播放做每本书一次性迁移，用户仍可手动切回顺序播放。
+- **关键文件**：
+  - `App/Features/Modules/ModuleViews.swift`（侧边功能栏、低频指标采样、媒体快捷控制）
+  - `App/Features/Settings/OtherSettingsView.swift`（`SidebarSettingsView`）
+  - `App/RootTabView.swift`（设置搜索、滚动条接入、移除底部音乐悬浮栏）
+  - `App/Compatibility.swift`（自绘可拖动滚动条组件）
+  - `App/Features/Reader/ListeningSessionManager.swift`、`ReaderView.swift`、`ReaderAudioView.swift`
+  - `App/Features/Explore/ExploreView.swift`、`App/Features/Books/BookDetailView.swift`
+  - `Sources/LegadoCore/Domain/LibraryModels.swift`、`Sources/LegadoCore/Book/AudioBookModels.swift`
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、括号 / 花括号静态平衡检查通过（`RootTabView` 历史正则字符串除外）、`git diff --check` 通过；本机为 Windows 无 Xcode，实际 UI 拖动、滚动条、侧边栏吸附与低频采样耗电需在 IPA 构建安装后验证。
+- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+
 ## 2026-12-30（阅读模块：音乐后台播放悬浮栏 + 锁屏/灵动岛媒体信息 + 视频小窗 + 媒体同时播放开关 + 本地音视频导入）
 
 - **类型**：功能 / 体验优化 / 媒体播放

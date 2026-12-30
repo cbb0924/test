@@ -60,8 +60,14 @@ struct OtherSettingsView: View {
             Section {
                 Toggle("音乐、朗读与视频同时播放", isOn: $concurrentMediaPlayback)
                     .accessibilityIdentifier("settings.concurrentMediaPlayback")
-            } header: { Text("媒体播放") } footer: {
-                Text("开启后音乐、小说朗读和视频可以同时出声，互不打断；关闭时开始一种播放会暂停其他媒体，避免声音重叠。")
+                NavigationLink {
+                    SidebarSettingsView()
+                } label: {
+                    Label("侧边功能栏", systemImage: "sidebar.left")
+                }
+                .accessibilityIdentifier("settings.sidebar")
+            } header: { Text("媒体与界面") } footer: {
+                Text("开启同时播放后音乐、小说朗读和视频可以同时出声，互不打断；关闭时开始一种播放会暂停其他媒体，避免声音重叠。侧边功能栏可在各模块页面左右边缘显示实时状态与媒体快捷控制。")
             }
             Section("网络与存储") {
                 NavigationLink {
@@ -132,6 +138,60 @@ struct OtherSettingsView: View {
             DiagnosticLog.shared.record(.error, category: "存储", message: error.localizedDescription)
             message = error.localizedDescription
         }
+    }
+}
+
+struct SidebarSettingsView: View {
+    @AppStorage(SidebarPreferences.enabledKey) private var enabled = true
+    @AppStorage(SidebarPreferences.showNetworkKey) private var showNetwork = true
+    @AppStorage(SidebarPreferences.showCPUKey) private var showCPU = true
+    @AppStorage(SidebarPreferences.showMemoryKey) private var showMemory = true
+    @AppStorage(SidebarPreferences.showMediaKey) private var showMedia = true
+    @AppStorage(SidebarPreferences.sideKey) private var sideRaw = SidebarAnchorSide.left.rawValue
+    @AppStorage(SidebarPreferences.verticalKey) private var vertical = SidebarPreferences.defaultVertical
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("启用侧边功能栏", isOn: $enabled)
+                    .accessibilityIdentifier("sidebarSettings.enabled")
+            } footer: {
+                Text("启用后，每个模块页面边缘会出现一个小把手：按住拖动可上下移动并自动吸附到距离最近的左侧或右侧；向屏幕内滑动或轻点即可展开功能面板。阅读正文时会自动隐藏，避免遮挡文字，也不会拦截页面的左右滑动手势。")
+            }
+            Section("显示项目") {
+                Toggle("实时网速", isOn: $showNetwork)
+                Toggle("资源占比（CPU）", isOn: $showCPU)
+                Toggle("内存消耗", isOn: $showMemory)
+                Toggle("媒体快捷控制", isOn: $showMedia)
+            }
+            .disabled(!enabled)
+            Section {
+                HStack {
+                    Text("当前停靠")
+                    Spacer()
+                    Text(sideRaw == SidebarAnchorSide.right.rawValue ? "右侧" : "左侧")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text("垂直位置")
+                    Spacer()
+                    Text("\(Int((min(max(vertical, 0), 1) * 100).rounded()))%")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Button("恢复默认位置") {
+                    sideRaw = SidebarAnchorSide.left.rawValue
+                    vertical = SidebarPreferences.defaultVertical
+                }
+            } header: {
+                Text("位置")
+            } footer: {
+                Text("直接在页面边缘拖动小把手即可调整位置，松手后会自动贴到最近的左侧或右侧。")
+            }
+            .disabled(!enabled)
+        }
+        .navigationTitle("侧边功能栏")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -1,3 +1,4 @@
+import Darwin
 import SwiftUI
 
 // MARK: - Shared rows
@@ -605,5 +606,772 @@ struct NetworkModuleView: View {
         .environmentObject(store)
         .readingTabBarBackground()
         .tint(ReadingTheme.accent)
+    }
+}
+
+
+// MARK: - App-wide side inspector
+
+enum SidebarPreferences {
+    static let enabledKey = "appSidebar.enabled"
+    static let showNetworkKey = "appSidebar.showNetwork"
+    static let showCPUKey = "appSidebar.showCPU"
+    static let showMemoryKey = "appSidebar.showMemory"
+    static let showMediaKey = "appSidebar.showMedia"
+    static let sideKey = "appSidebar.side"
+    static let verticalKey = "appSidebar.vertical"
+    static let defaultVertical = 0.42
+}
+
+enum SidebarAnchorSide: String {
+    case left
+    case right
+}
+
+/// 实时采样网速、CPU 与内存；只在侧边面板展开期间运行，面板关闭即停止采样。
+@MainActor
+final class SidebarMetricsModel: ObservableObject {
+    @Published private(set) var downloadText = "0 B/s"
+    @Published private(set) var uploadText = "0 B/s"
+    @Published private(set) var cpuText = "0%"
+    @Published private(set) var memoryText = "--"
+    @Published private(set) var memoryDetail = "常驻内存"
+
+    private var previousNetwork: (rx: UInt64, tx: UInt64, date: Date)?
+    private var previousCPU: (total: Double, idle: Double)?
+
+    func run() async {
+        previousNetwork = nil
+        previousCPU = nil
+        while !Task.isCancelled {
+            sample()
+            do {
+                // 低频采样（3 秒一次），且仅侧边面板展开时运行，关闭面板立即停止，降低耗电。
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func sample() {
+        let defaults = UserDefaults.standard
+        if (defaults.object(forKey: SidebarPreferences.showNetworkKey) as? Bool) ?? true {
+            sampleNetwork()
+        }
+        if (defaults.object(forKey: SidebarPreferences.showCPUKey) as? Bool) ?? true {
+            sampleCPU()
+        }
+        if (defaults.object(forKey: SidebarPreferences.showMemoryKey) as? Bool) ?? true {
+            sampleMemory()
+        }
+    }
+
+    private func sampleNetwork() {
+        guard let current = Self.readNetworkBytes() else { return }
+        let now = Date()
+        if let previous = previousNetwork {
+            let elapsed = max(now.timeIntervalSince(previous.date), 0.2)
+            let rx = current.rx >= previous.rx ? Double(current.rx - previous.rx) / elapsed : 0
+            let tx = current.tx >= previous.tx ? Double(current.tx - previous.tx) / elapsed : 0
+            downloadText = Self.formatRate(rx)
+            uploadText = Self.formatRate(tx)
+        }
+        previousNetwork = (current.rx, current.tx, now)
+    }
+
+    private func sampleCPU() {
+        guard let current = Self.readCPUTicks() else { return }
+        if let previous = previousCPU, current.total > previous.total {
+            let total = current.total - previous.total
+            let idle = current.idle - previous.idle
+            let usage = max(0, min(1, (total - idle) / total))
+            cpuText = String(format: "%.0f%%", usage * 100)
+        } else if current.total > 0 {
+            let usage = max(0, min(1, (current.total - current.idle) / current.total))
+            cpuText = String(format: "%.0f%%", usage * 100)
+        }
+        previousCPU = current
+    }
+
+    private func sampleMemory() {
+        guard let bytes = Self.readMemoryBytes() else { return }
+        let mb = Double(bytes) / 1_048_576
+        memoryText = mb >= 1_024 ? String(format: "%.2f GB", mb / 1_024) : String(format: "%.0f MB", mb)
+        let total = Double(ProcessInfo.processInfo.physicalMemory)
+        if total > 0 {
+            memoryDetail = String(format: "占系统 %.1f%%", Double(bytes) / total * 100)
+        }
+    }
+
+    private static func formatRate(_ bytesPerSecond: Double) -> String {
+        if bytesPerSecond < 1_024 { return String(format: "%.0f B/s", bytesPerSecond) }
+        if bytesPerSecond < 1_048_576 { return String(format: "%.1f KB/s", bytesPerSecond / 1_024) }
+        return String(format: "%.1f MB/s", bytesPerSecond / 1_048_576)
+    }
+
+    private static func readNetworkBytes() -> (rx: UInt64, tx: UInt64)? {
+        var addresses: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&addresses) == 0, let first = addresses else { return nil }
+        defer { freeifaddrs(addresses) }
+        var rx: UInt64 = 0
+        var tx: UInt64 = 0
+        var pointer: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = pointer {
+            let interface = current.pointee
+            if let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_LINK),
+               let dataPointer = interface.ifa_data {
+                let name = String(cString: interface.ifa_name)
+                if name != "lo0" {
+                    let data = dataPointer.assumingMemoryBound(to: if_data.self).pointee
+                    rx &+= UInt64(data.ifi_ibytes)
+                    tx &+= UInt64(data.ifi_obytes)
+                }
+            }
+            pointer = interface.ifa_next
+        }
+        return (rx, tx)
+    }
+
+    private static func readCPUTicks() -> (total: Double, idle: Double)? {
+        var cpuInfo: processor_info_array_t?
+        var numCpuInfo: mach_msg_type_number_t = 0
+        var numCPUs: natural_t = 0
+        let result = host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &numCPUs, &cpuInfo, &numCpuInfo)
+        guard result == KERN_SUCCESS, let info = cpuInfo else { return nil }
+        defer {
+            let size = vm_size_t(numCpuInfo) * vm_size_t(MemoryLayout<integer_t>.stride)
+            _ = vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
+        }
+        let stride = Int(CPU_STATE_MAX)
+        var total: Double = 0
+        var idle: Double = 0
+        for cpu in 0..<Int(numCPUs) {
+            let base = cpu * stride
+            let user = Double(info[base + Int(CPU_STATE_USER)])
+            let system = Double(info[base + Int(CPU_STATE_SYSTEM)])
+            let nice = Double(info[base + Int(CPU_STATE_NICE)])
+            let idleTicks = Double(info[base + Int(CPU_STATE_IDLE)])
+            total += user + system + nice + idleTicks
+            idle += idleTicks
+        }
+        return (total, idle)
+    }
+
+    private static func readMemoryBytes() -> UInt64? {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return UInt64(info.resident_size)
+    }
+}
+
+/// 挂在各模块根视图上的侧边功能栏：小把手贴边停放，拖动可换边并自动吸附最近一侧。
+struct AppSidebarHost: View {
+    @EnvironmentObject private var library: BookLibraryModel
+    @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
+    @ObservedObject private var mediaHub = BackgroundMediaHub.shared
+    @ObservedObject private var listening = ListeningSessionManager.shared
+    @ObservedObject private var readerVisibility = ReaderVisibilityState.shared
+    @AppStorage(SidebarPreferences.enabledKey) private var enabled = true
+    @AppStorage(SidebarPreferences.sideKey) private var sideRaw = SidebarAnchorSide.left.rawValue
+    @AppStorage(SidebarPreferences.verticalKey) private var vertical = SidebarPreferences.defaultVertical
+    @AppStorage(AppModule.storageKey) private var activeModuleRaw = AppModule.reader.rawValue
+    @StateObject private var metrics = SidebarMetricsModel()
+    @State private var isOpen = false
+    @State private var isDragging = false
+    @State private var dragTranslation: CGSize = .zero
+    @State private var showsSettings = false
+
+    private let handleWidth: CGFloat = 22
+    private let handleHeight: CGFloat = 56
+
+    private var module: AppModule { AppModule(rawValue: activeModuleRaw) ?? .reader }
+    private var side: SidebarAnchorSide { SidebarAnchorSide(rawValue: sideRaw) ?? .left }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let safe = proxy.safeAreaInsets
+            let top = safe.top + 14
+            let bottom = max(top + 120, size.height - safe.bottom - 92)
+            let track = max(bottom - top - handleHeight, 1)
+            let baseY = top + track * CGFloat(min(max(vertical, 0), 1)) + handleHeight / 2
+            let clampedY = min(max(baseY + (isDragging ? dragTranslation.height : 0), top + handleHeight / 2),
+                              max(top + handleHeight / 2, bottom - handleHeight / 2))
+            let baseX = side == .left ? 4 + handleWidth / 2 : size.width - 4 - handleWidth / 2
+            let clampedX = min(max(baseX + (isDragging ? dragTranslation.width : 0), handleWidth / 2 + 2),
+                               size.width - handleWidth / 2 - 2)
+            let panelWidth = min(292, max(238, size.width * 0.76))
+            let panelHeight = min(max(size.height * 0.62, 380), min(540, bottom - top + 44))
+            let panelY = min(max(clampedY, top + panelHeight / 2 - 16),
+                             max(top + panelHeight / 2 - 16, bottom - panelHeight / 2 + 16))
+            let panelX = side == .left ? 8 + panelWidth / 2 : size.width - 8 - panelWidth / 2
+            let edge: Edge = side == .left ? .leading : .trailing
+
+            ZStack {
+                if enabled, !readerVisibility.isReaderVisible {
+                    if isOpen {
+                        AppSidebarPanel(
+                            module: module,
+                            side: side,
+                            metrics: metrics,
+                            onClose: { withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { isOpen = false } },
+                            onOpenAudio: {
+                                withAnimation(.easeOut(duration: 0.18)) { isOpen = false }
+                                BackgroundMediaHub.shared.requestReopenAudio()
+                            },
+                            onOpenSpeech: {
+                                withAnimation(.easeOut(duration: 0.18)) { isOpen = false }
+                                ListeningSessionManager.shared.requestReopenReader()
+                            },
+                            onOpenSettings: { showsSettings = true }
+                        )
+                        .frame(width: panelWidth, height: panelHeight)
+                        .position(x: panelX, y: panelY)
+                        .transition(.move(edge: edge).combined(with: .opacity))
+                        .zIndex(1)
+                    }
+                    SidebarHandleView(
+                        side: side,
+                        isOpen: isOpen,
+                        hasMusic: mediaHub.audioSession != nil && !mediaHub.audioAttached,
+                        hasSpeech: listening.session != nil && (listening.isSpeaking || listening.isPaused),
+                        isDragging: isDragging
+                    )
+                    .position(x: clampedX, y: clampedY)
+                    .zIndex(2)
+                    .gesture(handleGesture(size: size, top: top, bottom: bottom, track: track))
+                    .accessibilityIdentifier("sidebar.handle")
+                }
+            }
+        }
+        .onChange(of: activeModuleRaw) { _ in isOpen = false }
+        .onChange(of: enabled) { value in if !value { isOpen = false } }
+        .onChange(of: readerVisibility.isReaderVisible) { visible in if visible { isOpen = false } }
+        .sheet(isPresented: $showsSettings) {
+            ReadingNavigationStack { SidebarSettingsView() }
+        }
+    }
+
+    private func handleGesture(size: CGSize, top: CGFloat, bottom: CGFloat, track: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if !isDragging {
+                    let moved = abs(value.translation.width) + abs(value.translation.height)
+                    guard moved > 2 else { return }
+                    isDragging = true
+                }
+                dragTranslation = value.translation
+            }
+            .onEnded { value in
+                let translation = value.translation
+                if abs(translation.width) < 8, abs(translation.height) < 8 {
+                    isDragging = false
+                    dragTranslation = .zero
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) { isOpen.toggle() }
+                    return
+                }
+                let startSide = side
+                let startX = startSide == .left ? 4 + handleWidth / 2 : size.width - 4 - handleWidth / 2
+                let finalX = startX + translation.width
+                let newSide: SidebarAnchorSide = finalX < size.width / 2 ? .left : .right
+                let startY = top + track * CGFloat(min(max(vertical, 0), 1)) + handleHeight / 2
+                let finalY = min(max(startY + translation.height, top + handleHeight / 2),
+                                 max(top + handleHeight / 2, bottom - handleHeight / 2))
+                let newVertical = Double((finalY - top - handleHeight / 2) / max(track, 1))
+                let inward = startSide == .left ? translation.width : -translation.width
+                let shouldOpen = inward > 26 || newSide != startSide
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    sideRaw = newSide.rawValue
+                    vertical = min(max(newVertical, 0), 1)
+                    dragTranslation = .zero
+                    isDragging = false
+                    if shouldOpen { isOpen = true }
+                }
+            }
+    }
+}
+
+private struct SidebarHandleView: View {
+    let side: SidebarAnchorSide
+    let isOpen: Bool
+    let hasMusic: Bool
+    let hasSpeech: Bool
+    let isDragging: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if hasMusic {
+                Image(systemName: "music.note")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(ReadingTheme.accent)
+            } else if hasSpeech {
+                Image(systemName: "waveform")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(ReadingTheme.accent)
+            } else {
+                Image(systemName: isOpen ? (side == .left ? "chevron.left" : "chevron.right")
+                                         : (side == .left ? "chevron.right" : "chevron.left"))
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(ReadingTheme.accent)
+            }
+            Capsule()
+                .fill(ReadingTheme.accent.opacity(0.55))
+                .frame(width: 3, height: 16)
+        }
+        .frame(width: 22, height: 56)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(ReadingTheme.surface.opacity(0.78))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(ReadingTheme.accent.opacity(isDragging ? 0.55 : 0.26), lineWidth: 0.9)
+                }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .scaleEffect(isDragging ? 1.08 : 1)
+        .opacity(isDragging ? 1 : 0.92)
+        .animation(.easeOut(duration: 0.16), value: isDragging)
+        .accessibilityLabel("侧边功能栏")
+    }
+}
+
+private struct AppSidebarPanel: View {
+    let module: AppModule
+    let side: SidebarAnchorSide
+    @ObservedObject var metrics: SidebarMetricsModel
+    let onClose: () -> Void
+    let onOpenAudio: () -> Void
+    let onOpenSpeech: () -> Void
+    let onOpenSettings: () -> Void
+
+    @EnvironmentObject private var library: BookLibraryModel
+    @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
+    @ObservedObject private var mediaHub = BackgroundMediaHub.shared
+    @ObservedObject private var listening = ListeningSessionManager.shared
+    @AppStorage(SidebarPreferences.showNetworkKey) private var showNetwork = true
+    @AppStorage(SidebarPreferences.showCPUKey) private var showCPU = true
+    @AppStorage(SidebarPreferences.showMemoryKey) private var showMemory = true
+    @AppStorage(SidebarPreferences.showMediaKey) private var showMedia = true
+
+    private var hasMetrics: Bool { showNetwork || showCPU || showMemory }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                if hasMetrics {
+                    metricsSection
+                }
+                moduleSection
+                if module == .reader, showMedia {
+                    SidebarMediaSection(
+                        mediaHub: mediaHub,
+                        listening: listening,
+                        onOpenAudio: onOpenAudio,
+                        onOpenSpeech: onOpenSpeech
+                    )
+                }
+                footer
+            }
+            .padding(.leading, side == .left ? 30 : 14)
+            .padding(.trailing, side == .left ? 14 : 30)
+            .padding(.vertical, 14)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(ReadingTheme.surface.opacity(0.82))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(ReadingTheme.accent.opacity(0.18), lineWidth: 0.9)
+                }
+                .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
+        }
+        .task { await metrics.run() }
+        .accessibilityIdentifier("sidebar.panel")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: module.icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(ReadingTheme.onAccent)
+                .frame(width: 32, height: 32)
+                .background(ReadingTheme.accentFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(module.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ReadingTheme.ink)
+                    .lineLimit(1)
+                Text("侧边功能栏")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(ReadingTheme.ink.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭侧边栏")
+        }
+    }
+
+    private var metricsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("实时状态", icon: "waveform.path.ecg")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                if showNetwork {
+                    metricCard(title: "实时网速", value: metrics.downloadText,
+                               detail: "↑ \(metrics.uploadText)", icon: "arrow.up.arrow.down")
+                }
+                if showCPU {
+                    metricCard(title: "资源占比", value: metrics.cpuText, detail: "CPU 占用", icon: "cpu")
+                }
+                if showMemory {
+                    metricCard(title: "内存消耗", value: metrics.memoryText, detail: metrics.memoryDetail, icon: "memorychip")
+                }
+            }
+        }
+    }
+
+    private func metricCard(title: String, value: String, detail: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(value)
+                .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                .foregroundStyle(ReadingTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+            Text(detail)
+                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var moduleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("当前模块", icon: "square.stack.3d.up")
+            VStack(spacing: 0) {
+                switch module {
+                case .reader:
+                    infoRow("书架藏书", value: "\(library.books.count) 本")
+                    divider
+                    infoRow("书源", value: "\(sourceLibrary.sources.count) 个")
+                    divider
+                    infoRow("替换规则", value: "\(replaceRules.rules.count) 条")
+                case .hongguo:
+                    infoRow("模块简介", value: "短剧 · 漫剧 · 推荐")
+                    divider
+                    infoRow("页签", value: module.tabsDescription)
+                    divider
+                    Text("红果模块的播放、预加载与账号任务在切换模块时会自动停止。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                case .network, .extensionApp:
+                    let configured = configuredWebModules(for: module)
+                    infoRow("已配置模块", value: "\(configured.count) 个")
+                    divider
+                    if configured.isEmpty {
+                        Text("还没有配置站点，可到「配置」页签添加。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                    } else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(configured.prefix(4)) { item in
+                                Text(item.name)
+                                    .font(.caption)
+                                    .foregroundStyle(ReadingTheme.ink)
+                                    .lineLimit(1)
+                            }
+                            if configured.count > 4 {
+                                Text("另有 \(configured.count - 4) 个模块")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                    }
+                }
+            }
+            .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 8) {
+            Button(action: onOpenSettings) {
+                Label("侧边栏设置", systemImage: "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(ReadingTheme.accentSoft, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            Button(action: onClose) {
+                Text("收起")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 58, minHeight: 34)
+                    .background(ReadingTheme.ink.opacity(0.06), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func sectionTitle(_ title: String, icon: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(ReadingTheme.accent)
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func infoRow(_ title: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ReadingTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(ReadingTheme.separator.opacity(0.7))
+            .frame(height: 0.5)
+            .padding(.leading, 10)
+    }
+
+    private func configuredWebModules(for module: AppModule) -> [WebModule] {
+        let key = module.storageKey("webModules.v1")
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let modules = try? JSONDecoder().decode([WebModule].self, from: data) else { return [] }
+        return modules
+    }
+}
+
+private struct SidebarMediaSection: View {
+    @ObservedObject var mediaHub: BackgroundMediaHub
+    @ObservedObject var listening: ListeningSessionManager
+    let onOpenAudio: () -> Void
+    let onOpenSpeech: () -> Void
+
+    private var hasTTS: Bool {
+        listening.session != nil && (listening.isSpeaking || listening.isPaused)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                Text("播放控制")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            if let session = mediaHub.audioSession {
+                SidebarAudioRow(session: session, onOpen: onOpenAudio)
+            }
+            if hasTTS, let speech = listening.session {
+                SidebarSpeechRow(manager: listening, session: speech, onOpen: onOpenSpeech)
+            }
+            if mediaHub.audioSession == nil, !hasTTS {
+                Text("播放音乐或开启朗读后，可在这里快速暂停、切换模式或打开发播放页。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+    }
+}
+
+private struct SidebarAudioRow: View {
+    @ObservedObject var session: ReaderAudioSession
+    @ObservedObject var player: ReaderAudioController
+    let onOpen: () -> Void
+
+    init(session: ReaderAudioSession, onOpen: @escaping () -> Void) {
+        self.session = session
+        _player = ObservedObject(wrappedValue: session.player)
+        self.onOpen = onOpen
+    }
+
+    private var stateTitle: String {
+        if player.isLoading || player.isBuffering { return "正在加载" }
+        return player.isPlaying ? "正在播放" : "已暂停"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: onOpen) {
+                HStack(spacing: 9) {
+                    BookCoverArtwork(
+                        title: session.reader.book.name,
+                        author: session.reader.book.author,
+                        remoteURL: session.reader.book.displayCoverURL,
+                        source: session.reader.imageSource,
+                        bookURL: session.reader.book.bookUrl,
+                        width: 30,
+                        height: 38
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.reader.book.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ReadingTheme.ink)
+                            .lineLimit(1)
+                        Text("\(stateTitle) · \(session.mode.title)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开音乐播放页")
+            HStack(spacing: 7) {
+                Button {
+                    player.togglePlayback()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(ReadingTheme.onAccent)
+                        .frame(width: 32, height: 30)
+                        .background(ReadingTheme.accentFill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(player.isPlaying ? "暂停音乐" : "继续播放音乐")
+                Button {
+                    session.updateSettings {
+                        $0.playMode = AudioPlayMode(rawPreference: $0.playMode).next().rawValue
+                    }
+                } label: {
+                    Label(session.mode.title, systemImage: session.mode.systemImage)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ReadingTheme.accent)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 30)
+                        .background(ReadingTheme.accentSoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换播放模式，当前 \(session.mode.title)")
+                Spacer(minLength: 0)
+                Button {
+                    BackgroundMediaHub.shared.stopAudio()
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(ReadingTheme.ink.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("停止音乐")
+            }
+        }
+        .padding(9)
+        .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+private struct SidebarSpeechRow: View {
+    @ObservedObject var manager: ListeningSessionManager
+    let session: ListeningSessionManager.ActiveSession
+    let onOpen: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onOpen) {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ReadingTheme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.book.name)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(ReadingTheme.ink)
+                            .lineLimit(1)
+                        Text(manager.isSpeaking ? "正在朗读" : "朗读已暂停")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                manager.togglePause()
+            } label: {
+                Image(systemName: manager.isSpeaking ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(ReadingTheme.onAccent)
+                    .frame(width: 32, height: 30)
+                    .background(ReadingTheme.accentFill, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(manager.isSpeaking ? "暂停朗读" : "继续朗读")
+        }
+        .padding(9)
+        .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

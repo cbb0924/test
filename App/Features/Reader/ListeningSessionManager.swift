@@ -343,6 +343,22 @@ final class ListeningSessionManager: ObservableObject {
     }
 }
 
+/// 记录是否有阅读页正在前台显示；用于在阅读正文时隐藏悬浮音乐栏与侧边把手，避免遮挡文字。
+@MainActor
+final class ReaderVisibilityState: ObservableObject {
+    static let shared = ReaderVisibilityState()
+
+    @Published private(set) var activeCount = 0
+
+    var isReaderVisible: Bool { activeCount > 0 }
+
+    private init() {}
+
+    func enter() { activeCount += 1 }
+
+    func leave() { activeCount = max(0, activeCount - 1) }
+}
+
 /// 音乐 / 朗读 / 视频同时出声的开关存储在 UserDefaults 中，供音频会话与播放器共享。
 enum MediaPlaybackPolicy {
     static let concurrentKey = "allowConcurrentMediaPlayback"

@@ -18,6 +18,7 @@ struct BookDetailView: View {
     @State private var opening: Task<Void, Never>?
     @State private var saveErrorMessage: String?
     @State private var selectedGroupIDs: Set<Int64> = []
+    @State private var scrollBar = DraggableScrollBarModel()
 
     init(searchBook: SearchBook, source: BookSource) {
         _model = StateObject(wrappedValue: BookDetailViewModel(searchBook: searchBook, source: source))
@@ -33,7 +34,7 @@ struct BookDetailView: View {
 
     var body: some View {
         let shelfBook = library.books.first { $0.bookUrl == model.book.bookUrl }
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 24) {
                 hero
                 Divider()
@@ -54,7 +55,9 @@ struct BookDetailView: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
+            .readingScrollBarResolver(scrollBar)
         }
+        .readingDraggableScrollBar(scrollBar)
         .background(ReadingTheme.canvas)
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)

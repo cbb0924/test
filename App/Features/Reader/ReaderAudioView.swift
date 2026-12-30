@@ -49,13 +49,29 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
     private var listeningSince: Date?
     var recordsActivity = true
 
+    private static let playModeMigrationKey = "audioPlayModeListLoopMigratedBooks"
+
     init(reader: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel) {
         self.reader = reader
         sourceID = reader.onlineSourceID
         self.library = library
         self.activity = activity
         position = reader.requestedPosition
-        config = library.audioConfig(for: reader.book)
+        var loaded = library.audioConfig(for: reader.book)
+        // 旧版本默认是顺序播放；每本书首次打开时迁移为列表循环，用户之后仍可手动切回顺序播放。
+        var migrated = Set(UserDefaults.standard.stringArray(forKey: Self.playModeMigrationKey) ?? [])
+        if !migrated.contains(reader.book.bookUrl) {
+            migrated.insert(reader.book.bookUrl)
+            UserDefaults.standard.set(Array(migrated), forKey: Self.playModeMigrationKey)
+            if loaded.playMode == AudioPlayMode.listEndStop.rawValue {
+                loaded.playMode = AudioPlayMode.listLoop.rawValue
+                let book = reader.book
+                Task { @MainActor [library, loaded, book] in
+                    _ = await library.saveAudioConfig(loaded, for: book)
+                }
+            }
+        }
+        config = loaded
     }
 
     var isSessionActive: Bool {
@@ -544,18 +560,18 @@ private struct AudioPlayerPage: View {
     private var timeline: some View {
         let end = player.duration
         let time = scrubTime ?? player.currentTime
+        let enabled = end > 0 && !player.isLoading && player.errorMessage == nil
         return VStack(spacing: 2) {
-            Slider(value: Binding(
-                get: { min(max(0, time), max(0, end)) }, set: { scrubTime = $0 }
-            ), in: 0...max(0.01, end)) { editing in
-                if editing {
-                    if scrubTime == nil { scrubTime = player.currentTime }
-                } else if let target = scrubTime {
-                    player.seek(to: target)
+            AudioSeekBar(
+                duration: end,
+                currentTime: player.currentTime,
+                enabled: enabled,
+                onScrub: { scrubTime = $0 },
+                onCommit: { target in
                     scrubTime = nil
+                    player.seek(to: target)
                 }
-            }
-            .disabled(end <= 0 || player.isLoading || player.errorMessage != nil)
+            )
             .accessibilityLabel("播放进度")
             .accessibilityValue(audioTime(time))
             HStack {
@@ -649,6 +665,69 @@ private struct AudioPlayerPage: View {
         .foregroundStyle(active ? ReadingTheme.onAccent : ReadingTheme.accent)
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(active ? ReadingTheme.accentFill : ReadingTheme.accentSoft, in: Capsule())
+    }
+}
+
+/// 自绘可拖动进度条：加粗轨道和可拖动圆点，并优先响应横向拖动，避免嵌套滚动视图吞掉手势。
+private struct AudioSeekBar: View {
+    let duration: Double
+    let currentTime: Double
+    let enabled: Bool
+    let onScrub: (Double) -> Void
+    let onCommit: (Double) -> Void
+    @State private var isDragging = false
+    @State private var dragValue: Double = 0
+
+    var body: some View {
+        let total = max(duration, 0)
+        let value = isDragging ? dragValue : min(max(currentTime, 0), total)
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let progress: CGFloat = total > 0 ? CGFloat(min(max(value / total, 0), 1)) : 0
+            let knob: CGFloat = isDragging ? 22 : 18
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(ReadingTheme.ink.opacity(0.12))
+                    .frame(height: 6)
+                Capsule()
+                    .fill(ReadingTheme.accent)
+                    .frame(width: width * progress, height: 6)
+                Circle()
+                    .fill(ReadingTheme.surface)
+                    .frame(width: knob, height: knob)
+                    .overlay(Circle().strokeBorder(ReadingTheme.accent, lineWidth: 2))
+                    .shadow(color: .black.opacity(0.18), radius: isDragging ? 6 : 3, y: 2)
+                    .offset(x: max(0, min(width - knob, width * progress - knob / 2)))
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        guard enabled, total > 0 else { return }
+                        if !isDragging {
+                            isDragging = true
+                            dragValue = min(max(currentTime, 0), total)
+                        }
+                        let ratio = min(max(gesture.location.x / width, 0), 1)
+                        dragValue = total * Double(ratio)
+                        onScrub(dragValue)
+                    }
+                    .onEnded { _ in
+                        guard isDragging, enabled, total > 0 else {
+                            isDragging = false
+                            return
+                        }
+                        let target = dragValue
+                        isDragging = false
+                        onCommit(target)
+                    }
+            )
+        }
+        .frame(height: 46)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .animation(.easeOut(duration: 0.15), value: isDragging)
     }
 }
 

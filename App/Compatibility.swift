@@ -1308,3 +1308,207 @@ struct ReadingHiddenTabBar: UIViewControllerRepresentable {
         }
     }
 }
+
+
+// MARK: - Draggable custom scroll bar
+
+/// 自绘更粗、可拖动定位的滚动条；通过 KVO 跟踪 SwiftUI ScrollView 底层 UIScrollView。
+@MainActor
+final class DraggableScrollBarModel: ObservableObject {
+    @Published fileprivate(set) var contentHeight: CGFloat = 0
+    @Published fileprivate(set) var viewportHeight: CGFloat = 0
+    @Published fileprivate(set) var topInset: CGFloat = 0
+    @Published fileprivate(set) var bottomInset: CGFloat = 0
+    @Published fileprivate(set) var offsetY: CGFloat = 0
+    @Published fileprivate(set) var isActive = false
+
+    fileprivate weak var scrollView: UIScrollView?
+    private var observations: [NSKeyValueObservation] = []
+    private var hideTask: Task<Void, Never>?
+
+    func attach(_ scrollView: UIScrollView) {
+        if self.scrollView === scrollView {
+            updateMetrics()
+            return
+        }
+        observations.removeAll()
+        self.scrollView = scrollView
+        observations = [
+            scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.handleScrollActivity() }
+            },
+            scrollView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.updateMetrics() }
+            },
+            scrollView.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.updateMetrics() }
+            }
+        ]
+        updateMetrics()
+        flash()
+    }
+
+    func updateMetrics() {
+        guard let scrollView else { return }
+        let top = scrollView.adjustedContentInset.top
+        let bottom = scrollView.adjustedContentInset.bottom
+        let visible = max(scrollView.bounds.height - top - bottom, 1)
+        let content = scrollView.contentSize.height
+        let minY = -top
+        let maxY = max(minY, content - visible)
+        topInset = top
+        bottomInset = bottom
+        viewportHeight = visible
+        contentHeight = content
+        offsetY = min(max(scrollView.contentOffset.y, minY), maxY)
+    }
+
+    private func handleScrollActivity() {
+        updateMetrics()
+        guard contentHeight > viewportHeight + 4 else { return }
+        flash()
+    }
+
+    private func flash() {
+        isActive = true
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_600_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.isActive = false
+        }
+    }
+
+    func scroll(toProgress progress: CGFloat) {
+        guard let scrollView else { return }
+        let top = scrollView.adjustedContentInset.top
+        let bottom = scrollView.adjustedContentInset.bottom
+        let visible = max(scrollView.bounds.height - top - bottom, 1)
+        let minY = -top
+        let maxY = max(minY, scrollView.contentSize.height - visible)
+        let y = minY + min(max(progress, 0), 1) * max(maxY - minY, 0)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y), animated: false)
+        updateMetrics()
+        flash()
+    }
+}
+
+private struct ScrollBarResolverView: UIViewRepresentable {
+    let model: DraggableScrollBarModel
+
+    func makeUIView(context: Context) -> ResolverView {
+        let view = ResolverView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.model = model
+        return view
+    }
+
+    func updateUIView(_ uiView: ResolverView, context: Context) {
+        uiView.model = model
+    }
+
+    final class ResolverView: UIView {
+        weak var model: DraggableScrollBarModel?
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            resolve()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            resolve()
+        }
+
+        func resolve() {
+            guard let model else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let model = self.model, self.window != nil else { return }
+                if let existing = model.scrollView, existing.window != nil { return }
+                var candidate: UIView? = self.superview
+                while let view = candidate {
+                    if let scrollView = view as? UIScrollView, scrollView !== self {
+                        model.attach(scrollView)
+                        return
+                    }
+                    candidate = view.superview
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    func readingScrollBarResolver(_ model: DraggableScrollBarModel) -> some View {
+        background(ScrollBarResolverView(model: model).frame(width: 0, height: 0))
+    }
+
+    func readingDraggableScrollBar(_ model: DraggableScrollBarModel) -> some View {
+        overlay(alignment: .trailing) { DraggableScrollBarOverlay(model: model) }
+    }
+}
+
+struct DraggableScrollBarOverlay: View {
+    @ObservedObject var model: DraggableScrollBarModel
+    @State private var isDragging = false
+    @State private var dragProgress: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            let top = model.topInset + 8
+            let bottom = max(top + 1, proxy.size.height - model.bottomInset - 8)
+            let trackHeight = max(bottom - top, 1)
+            let visible = max(model.viewportHeight, 1)
+            let content = max(model.contentHeight, 1)
+            let scrollable = content > visible + 4 && trackHeight > 60
+            let thumbHeight = max(48, min(trackHeight, trackHeight * visible / content))
+            let maxOffset = max(content - visible, 1)
+            let minOffset = -model.topInset
+            let progress = min(max((model.offsetY - minOffset) / maxOffset, 0), 1)
+            let travel = max(trackHeight - thumbHeight, 0)
+            let thumbY = top + thumbHeight / 2 + travel * progress
+            let thumbWidth: CGFloat = isDragging ? 13 : 10
+
+            if scrollable {
+                ZStack {
+                    Capsule()
+                        .fill(ReadingTheme.accent.opacity(isDragging ? 0.95 : (model.isActive ? 0.86 : 0.48)))
+                        .frame(width: thumbWidth, height: thumbHeight)
+                        .overlay {
+                            VStack(spacing: 3) {
+                                Capsule().fill(Color.white.opacity(0.7)).frame(width: 3, height: 7)
+                                Capsule().fill(Color.white.opacity(0.7)).frame(width: 3, height: 7)
+                            }
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(Color.white.opacity(0.34), lineWidth: 0.6)
+                        }
+                        .shadow(color: .black.opacity(0.2), radius: 4, y: 1)
+                }
+                .frame(width: 26, height: thumbHeight)
+                .contentShape(Rectangle())
+                .position(x: proxy.size.width - 13, y: thumbY)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard scrollable, travel > 0 else { return }
+                            if !isDragging {
+                                isDragging = true
+                                dragProgress = progress
+                            }
+                            let next = min(max(dragProgress + value.translation.height / travel, 0), 1)
+                            model.scroll(toProgress: next)
+                        }
+                        .onEnded { _ in
+                            isDragging = false
+                        }
+                )
+                .accessibilityLabel("滚动条，可拖动")
+                .animation(.easeOut(duration: 0.14), value: model.isActive)
+                .animation(.easeOut(duration: 0.12), value: isDragging)
+            }
+        }
+        .allowsHitTesting(model.contentHeight > model.viewportHeight + 4)
+    }
+}

@@ -25,6 +25,7 @@ struct RootTabView: View {
     @StateObject private var tts = HttpTTSLibraryModel()
     @ObservedObject private var listeningManager = ListeningSessionManager.shared
     @ObservedObject private var mediaHub = BackgroundMediaHub.shared
+    @ObservedObject private var readerVisibility = ReaderVisibilityState.shared
     @State private var wasInBackground = false
 
     private static let applyLaunchModuleOnce: Void = {
@@ -72,6 +73,7 @@ struct RootTabView: View {
             let module = AppModule(rawValue: newValue) ?? .reader
             AppModuleCoordinator.didActivateStoredModule(module)
         }
+        .overlay { AppSidebarHost() }
     }
 
     private var readerTabView: some View {
@@ -149,21 +151,14 @@ struct RootTabView: View {
         }
         .readingTabBarBackground()
         .overlay(alignment: .bottom) {
-            VStack(spacing: 8) {
-                if let audio = mediaHub.audioSession, !mediaHub.audioAttached {
-                    FloatingAudioDockView(session: audio)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if listeningManager.showsFloatingDock {
-                    FloatingListeningDockView(manager: listeningManager)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+            if listeningManager.showsFloatingDock, !readerVisibility.isReaderVisible {
+                FloatingListeningDockView(manager: listeningManager)
+                    .padding(.bottom, 58)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.bottom, 58)
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: listeningManager.showsFloatingDock)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: mediaHub.audioAttached)
-        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: mediaHub.audioSession?.id)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: readerVisibility.isReaderVisible)
         .fullScreenCover(item: $mediaHub.reopenTarget) { target in
             ReadingNavigationStack {
                 switch target {
@@ -1613,6 +1608,7 @@ struct SearchView: View {
     @State private var didStartInitialSearch = false
     @State private var searchIsPresented = false
     @State private var visibleResultIDs = Set<String>()
+    @State private var scrollBar = DraggableScrollBarModel()
     @AppStorage("precisionSearch") private var precisionSearch = false
     @AppStorage("searchResultSortOrder") private var searchSortOrderRaw = SearchResultSortOrder.relevance.rawValue
 
@@ -1627,7 +1623,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             LazyVStack(spacing: 12) {
                 switch model.state {
                 case .idle:
@@ -1646,7 +1642,9 @@ struct SearchView: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
             .padding(.bottom, 28)
+            .readingScrollBarResolver(scrollBar)
         }
+        .readingDraggableScrollBar(scrollBar)
         .background(ReadingTheme.canvas)
         .navigationTitle("搜索")
         .readingSearchable(text: $keyword, isPresented: $searchIsPresented, prompt: "书名或作者")
@@ -2092,32 +2090,43 @@ private struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("themeMode") private var themeMode = "0"
     @ScaledMetric(relativeTo: .body) private var rowHeight = 52
+    @State private var searchQuery = ""
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     profileHeader(topInset: geometry.safeAreaInsets.top)
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        appCard
-                        moduleSection
-                        readingSection
-                        rulesSection
-                        settingSection("文件与存储") {
-                            settingLink("文件管理", icon: "folder") {
-                                FileManagementView()
+                    searchField
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 18)
+                    if isSearching {
+                        searchResultsView
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 32)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 24) {
+                            appCard
+                            moduleSection
+                            readingSection
+                            toolSection
+                            rulesSection
+                            settingSection("文件与存储") {
+                                settingLink("文件管理", icon: "folder") {
+                                    FileManagementView()
+                                }
+                                settingLink("本机书库备份", icon: "externaldrive.badge.timemachine") {
+                                    LocalBackupView()
+                                }
+                                settingLink("整书离线", icon: "arrow.down.circle", showsSeparator: false) {
+                                    OfflineBooksView()
+                                }
                             }
-                            settingLink("本机书库备份", icon: "externaldrive.badge.timemachine") {
-                                LocalBackupView()
-                            }
-                            settingLink("整书离线", icon: "arrow.down.circle", showsSeparator: false) {
-                                OfflineBooksView()
-                            }
+                            supportSection
                         }
-                        supportSection
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 32)
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 32)
                 }
                 .background(alignment: .top) {
                     Image("ProfileHeader")
@@ -2147,6 +2156,197 @@ private struct SettingsView: View {
         .background(ProfileTheme.canvas)
         .navigationBarHidden(true)
     }
+
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearching: Bool { !trimmedQuery.isEmpty }
+
+    private var searchResults: [ProfileSearchEntry] {
+        let tokens = trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+        return Self.searchableEntries.filter { entry in
+            let haystack = ([entry.title, entry.category] + entry.keywords).joined(separator: " ")
+            return tokens.allSatisfy { haystack.localizedCaseInsensitiveContains($0) }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(ProfileTheme.secondary)
+            TextField("搜索设置与功能", text: $searchQuery)
+                .font(.subheadline)
+                .foregroundStyle(ProfileTheme.ink)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+                .submitLabel(.search)
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(ProfileTheme.secondary.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background(ProfileTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ProfileTheme.separator, lineWidth: 0.6)
+        }
+        .accessibilityIdentifier("profile.searchField")
+    }
+
+    @ViewBuilder
+    private var searchResultsView: some View {
+        let results = searchResults
+        if results.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(ProfileTheme.secondary)
+                Text("没有找到相关设置")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ProfileTheme.ink)
+                Text("试试「书源」「音乐」「侧边栏」「缓存」「备份」等关键词。")
+                    .font(.caption)
+                    .foregroundStyle(ProfileTheme.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("找到 \(results.count) 项设置")
+                    .font(.footnote)
+                    .foregroundStyle(ProfileTheme.secondary)
+                VStack(spacing: 0) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { index, entry in
+                        NavigationLink {
+                            ProfileDestination { searchDestination(for: entry.route) }
+                        } label: {
+                            searchResultRow(entry, showsSeparator: index < results.count - 1)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("profile.searchResult.\(entry.id)")
+                    }
+                }
+                .background(ProfileTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+    }
+
+    private func searchResultRow(_ entry: ProfileSearchEntry, showsSeparator: Bool) -> some View {
+        HStack(spacing: 16) {
+            ProfileSettingIcon(systemName: entry.icon)
+                .frame(width: 26, height: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title)
+                    .font(.body)
+                    .foregroundStyle(ProfileTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(entry.category)
+                    .font(.caption)
+                    .foregroundStyle(ProfileTheme.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(ProfileTheme.secondary.opacity(0.65))
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .frame(minHeight: rowHeight)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            if showsSeparator {
+                Rectangle()
+                    .fill(ProfileTheme.separator)
+                    .frame(height: 0.5)
+                    .padding(.leading, 60)
+                    .padding(.trailing, 18)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func searchDestination(for route: ProfileSearchRoute) -> AnyView {
+        switch route {
+        case .readingPreferences: AnyView(ReadingPreferencesView())
+        case .appearance: AnyView(ProfileAppearanceView())
+        case .onlineTTS: AnyView(HttpTTSManagementView())
+        case .bookmarks: AnyView(AllBookmarksView())
+        case .history: AnyView(ReadingHistoryView())
+        case .sources: AnyView(SourceManagementView())
+        case .subscriptions: AnyView(RuleSubscriptionView())
+        case .replaceRules: AnyView(ReplaceRuleManagementView())
+        case .ai: AnyView(AISettingsView())
+        case .localServer: AnyView(LocalServerView())
+        case .txtRules: AnyView(TxtTocRuleManagementView())
+        case .files: AnyView(FileManagementView())
+        case .localBackup: AnyView(LocalBackupView())
+        case .offline: AnyView(OfflineBooksView())
+        case .sidebar: AnyView(SidebarSettingsView())
+        case .other: AnyView(OtherSettingsView())
+        case .about: AnyView(AboutView())
+        case .modules: AnyView(ModuleSwitcherView())
+        }
+    }
+
+    private static let searchableEntries: [ProfileSearchEntry] = [
+        .init(id: "readingPreferences", title: "阅读设置", category: "阅读", icon: "textformat.size",
+              keywords: ["字体", "字号", "字间距", "行距", "段距", "边距", "排版", "翻页", "正文", "简繁转换", "EPUB", "标题"], route: .readingPreferences),
+        .init(id: "appearance", title: "外观", category: "阅读", icon: "circle.lefthalf.filled",
+              keywords: ["主题", "深色", "浅色", "跟随系统", "e-ink", "墨水屏", "暗色模式", "夜间"], route: .appearance),
+        .init(id: "onlineTTS", title: "在线朗读", category: "阅读", icon: "waveform",
+              keywords: ["朗读", "听书", "语音", "TTS", "音色", "发音", "HTTP TTS", "Edge"], route: .onlineTTS),
+        .init(id: "bookmarks", title: "书签", category: "阅读", icon: "bookmark",
+              keywords: ["书签", "标记", "高亮", "收藏"], route: .bookmarks),
+        .init(id: "history", title: "阅读记录", category: "阅读", icon: "clock",
+              keywords: ["阅读记录", "历史", "记录", "阅读时长", "统计"], route: .history),
+        .init(id: "sidebar", title: "侧边功能栏", category: "界面与工具", icon: "sidebar.left",
+              keywords: ["侧边栏", "侧边功能栏", "悬浮栏", "悬浮窗", "边缘", "把手", "网速", "CPU", "资源占比", "内存消耗"], route: .sidebar),
+        .init(id: "sidebarMetrics", title: "侧边栏实时状态（网速 / CPU / 内存）", category: "界面与工具", icon: "speedometer",
+              keywords: ["网速", "实时网速", "CPU", "资源占比", "内存", "内存消耗", "设备状态", "性能"], route: .sidebar),
+        .init(id: "sidebarMedia", title: "侧边栏媒体快捷控制", category: "界面与工具", icon: "music.note",
+              keywords: ["音乐", "播放控制", "快捷控制", "侧边栏", "朗读控制", "暂停音乐"], route: .sidebar),
+        .init(id: "sources", title: "书源管理", category: "书源与规则", icon: "globe",
+              keywords: ["书源", "导入书源", "启用书源", "书源登录", "网络书源", "发现"], route: .sources),
+        .init(id: "subscriptions", title: "规则订阅", category: "书源与规则", icon: "link",
+              keywords: ["规则订阅", "订阅", "书源订阅", "RSS", "自动更新"], route: .subscriptions),
+        .init(id: "replaceRules", title: "替换净化", category: "书源与规则", icon: "text.badge.checkmark",
+              keywords: ["替换", "净化", "过滤", "广告", "正则"], route: .replaceRules),
+        .init(id: "ai", title: "AI 净化设置", category: "书源与规则", icon: "sparkles",
+              keywords: ["AI", "净化", "模型", "智能"], route: .ai),
+        .init(id: "localServer", title: "MCP 与局域网服务", category: "书源与规则", icon: "antenna.radiowaves.left.and.right",
+              keywords: ["MCP", "局域网", "本地服务器", "HTTP 服务", "网络服务"], route: .localServer),
+        .init(id: "txtRules", title: "TXT 目录规则", category: "书源与规则", icon: "list.bullet.rectangle",
+              keywords: ["TXT", "目录", "章节", "分章", "目录规则"], route: .txtRules),
+        .init(id: "files", title: "文件管理", category: "文件与存储", icon: "folder",
+              keywords: ["文件", "本地文件", "音乐文件", "视频文件", "本地书", "导入文件", "存储"], route: .files),
+        .init(id: "localBackup", title: "本机书库备份", category: "文件与存储", icon: "externaldrive.badge.timemachine",
+              keywords: ["备份", "恢复", "本机备份", "书库备份", "导出", "导入"], route: .localBackup),
+        .init(id: "offline", title: "整书离线", category: "文件与存储", icon: "arrow.down.circle",
+              keywords: ["离线", "缓存", "下载", "整书离线", "离线阅读"], route: .offline),
+        .init(id: "other", title: "其他设置", category: "项目与支持", icon: "gearshape",
+              keywords: ["其他设置", "启动页面", "启动页", "自动更新书架", "书架排序", "追更缓存", "剪贴板", "阅读口令", "清理缓存", "整理数据库", "日志", "诊断", "自动备份", "网络缓存"], route: .other),
+        .init(id: "mediaConcurrent", title: "媒体播放（音乐 / 朗读 / 视频同时播放）", category: "其他设置", icon: "music.note",
+              keywords: ["音乐", "视频", "朗读", "同时播放", "并发播放", "媒体播放", "声音重叠"], route: .other),
+        .init(id: "about", title: "关于", category: "项目与支持", icon: "info.circle",
+              keywords: ["关于", "版本", "软件信息", "开源许可"], route: .about),
+        .init(id: "modules", title: "切换模块", category: "模块", icon: "square.stack.3d.up",
+              keywords: ["模块", "切换模块", "红果", "网络模块", "拓展 App", "启动恢复模块"], route: .modules),
+    ]
 
     private func profileHeader(topInset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2219,6 +2419,15 @@ private struct SettingsView: View {
                 ModuleSwitcherView()
             }
             .accessibilityIdentifier("profile.switchModule")
+        }
+    }
+
+    private var toolSection: some View {
+        settingSection("界面与工具") {
+            settingLink("侧边功能栏", icon: "sidebar.left", showsSeparator: false) {
+                SidebarSettingsView()
+            }
+            .accessibilityIdentifier("profile.sidebarSettings")
         }
     }
 
@@ -2369,6 +2578,42 @@ private struct SettingsView: View {
 private struct ProfileDestination<Content: View>: View {
     let content: () -> Content
     var body: some View { content() }
+}
+
+private enum ProfileSearchRoute {
+    case readingPreferences, appearance, onlineTTS, bookmarks, history
+    case sources, subscriptions, replaceRules, ai, localServer, txtRules
+    case files, localBackup, offline, sidebar, other, about, modules
+}
+
+private struct ProfileSearchEntry: Identifiable {
+    let id: String
+    let title: String
+    let category: String
+    let icon: String
+    let keywords: [String]
+    let route: ProfileSearchRoute
+}
+
+private struct ProfileAppearanceView: View {
+    @AppStorage("themeMode") private var themeMode = "0"
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("外观", selection: $themeMode) {
+                    Text("跟随系统").tag("0")
+                    Text("浅色").tag("1")
+                    Text("深色").tag("2")
+                    Text("E-Ink 模式").tag("3")
+                }
+            } footer: {
+                Text("选择应用与阅读界面使用的明暗外观；E-Ink 模式适合墨水屏设备。")
+            }
+        }
+        .navigationTitle("外观")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 }
 
 private enum ProfileTheme {

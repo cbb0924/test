@@ -151,7 +151,7 @@ public struct BookReadConfig: Codable, Hashable, Sendable {
     public var dailyChapters = 3
     public var openCredits = 0
     public var closeCredits = 0
-    public var playMode = 0
+    public var playMode = 3
     public var playSpeed: Float = 1
 
     public init() {}
@@ -180,7 +180,7 @@ public struct BookReadConfig: Codable, Hashable, Sendable {
         dailyChapters = try value.decodeIfPresent(Int.self, forKey: .dailyChapters) ?? 3
         openCredits = try value.decodeIfPresent(Int.self, forKey: .openCredits) ?? 0
         closeCredits = try value.decodeIfPresent(Int.self, forKey: .closeCredits) ?? 0
-        playMode = try value.decodeIfPresent(Int.self, forKey: .playMode) ?? 0
+        playMode = try value.decodeIfPresent(Int.self, forKey: .playMode) ?? 3
         playSpeed = try value.decodeIfPresent(Float.self, forKey: .playSpeed) ?? 1
     }
 }

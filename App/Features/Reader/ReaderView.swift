@@ -318,23 +318,27 @@ struct ReaderView: View {
     }
 
     var body: some View {
-        if model.isAudioBook {
-            ReaderAudioView(model: model, library: library, activity: activity, onFinish: onFinish)
-        } else if model.isVideoBook {
-            ReaderVideoView(model: model, library: library, activity: activity, onFinish: onFinish)
-        } else if isLocalEPUB, (sessionEPUBMode ?? defaultEPUBMode) == .original {
-            EPUBReaderView(book: book, chapters: model.chapters, initialIndex: model.currentIndex,
-                           restoresSavedLocation: sessionEPUBMode == nil, returnAnchor: originalLayoutAnchor) { chapterIndex, anchor, autoStartSpeech in
-                originalLayoutAnchor = nil
-                pendingEPUBAnchor = anchor
-                startsSpeechFromEPUB = autoStartSpeech
-                if autoStartSpeech { speechChaptersRemaining = ttsChapterTimer }
-                model.select(index: chapterIndex)
-                sessionEPUBMode = .text
+        Group {
+            if model.isAudioBook {
+                ReaderAudioView(model: model, library: library, activity: activity, onFinish: onFinish)
+            } else if model.isVideoBook {
+                ReaderVideoView(model: model, library: library, activity: activity, onFinish: onFinish)
+            } else if isLocalEPUB, (sessionEPUBMode ?? defaultEPUBMode) == .original {
+                EPUBReaderView(book: book, chapters: model.chapters, initialIndex: model.currentIndex,
+                               restoresSavedLocation: sessionEPUBMode == nil, returnAnchor: originalLayoutAnchor) { chapterIndex, anchor, autoStartSpeech in
+                    originalLayoutAnchor = nil
+                    pendingEPUBAnchor = anchor
+                    startsSpeechFromEPUB = autoStartSpeech
+                    if autoStartSpeech { speechChaptersRemaining = ttsChapterTimer }
+                    model.select(index: chapterIndex)
+                    sessionEPUBMode = .text
+                }
+            } else {
+                textReaderBody
             }
-        } else {
-            textReaderBody
         }
+        .onAppear { ReaderVisibilityState.shared.enter() }
+        .onDisappear { ReaderVisibilityState.shared.leave() }
     }
 
     private var textReaderBody: some View {

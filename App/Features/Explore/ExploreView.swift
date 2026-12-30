@@ -9,6 +9,7 @@ struct ExploreView: View {
     @State private var searchSource: BookSource?
     @State private var pendingDeletion: SourceCatalogIndex.Entry?
     @State private var rowFrames = ExploreRowFrameStore()
+    @State private var scrollBar = DraggableScrollBarModel()
 
     private var exploreEntries: [SourceCatalogIndex.Entry] {
         sourceLibrary.catalogIndex.exploreEntries
@@ -16,7 +17,7 @@ struct ExploreView: View {
 
     var body: some View {
         let entries = exploreEntries
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 VStack(spacing: 0) {
@@ -52,7 +53,9 @@ struct ExploreView: View {
             }
             .frame(maxWidth: 620)
             .frame(maxWidth: .infinity)
+            .readingScrollBarResolver(scrollBar)
         }
+        .readingDraggableScrollBar(scrollBar)
         .coordinateSpace(name: "exploreRoot")
         .accessibilityIdentifier("explore.scroll")
         .background {
@@ -492,6 +495,7 @@ private struct ExploreSourceView: View {
     @State private var showsSourceLogin = false
     @State private var websitePage: WebsitePage?
     @State private var lastPixivPage: URL?
+    @State private var scrollBar = DraggableScrollBarModel()
 
     init(source: BookSource) {
         _model = StateObject(wrappedValue: ExploreSourceViewModel(
@@ -501,7 +505,7 @@ private struct ExploreSourceView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             LazyVStack(spacing: 0) {
                 if model.hasKindMenu {
                     if let selected = model.selectedKind {
@@ -524,7 +528,9 @@ private struct ExploreSourceView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            .readingScrollBarResolver(scrollBar)
         }
+        .readingDraggableScrollBar(scrollBar)
         .background(ReadingTheme.canvas)
         .overlay(alignment: .bottom) {
             if let message = model.toastMessage {
@@ -868,6 +874,7 @@ private struct ExploreSourceSearchView: View {
     @State private var presentedSource: BookSource?
     @State private var bookSearchSource: BookSource?
     @FocusState private var searchFocused: Bool
+    @State private var scrollBar = DraggableScrollBarModel()
 
     private var results: [SourceCatalogIndex.Entry] {
         let all = sourceLibrary.catalogIndex.entries
@@ -904,7 +911,7 @@ private struct ExploreSourceSearchView: View {
                 .padding(.top, 40)
                 Spacer()
             } else {
-                ScrollView {
+                ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 8) {
                         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                             Button { open(entry) } label: {
@@ -915,7 +922,9 @@ private struct ExploreSourceSearchView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 24)
+                    .readingScrollBarResolver(scrollBar)
                 }
+                .readingDraggableScrollBar(scrollBar)
                 .readingScrollDismissesKeyboard()
             }
         }

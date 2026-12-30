@@ -1151,7 +1151,7 @@ private struct AppSidebarPanel: View {
                 Text("收起")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 58, minHeight: 34)
+                    .frame(width: 58).frame(minHeight: 34)
                     .background(ReadingTheme.ink.opacity(0.06), in: Capsule())
             }
             .buttonStyle(.plain)

@@ -716,16 +716,16 @@ private struct SegmentedOptionBackground: View {
     let accent: Color
     let accentDeep: Color
 
-    var body: some View {
-        ZStack {
-            if selected {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(LinearGradient(colors: [accent, accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
-            } else {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.clear)
-            }
+    private var fillStyle: AnyShapeStyle {
+        if selected {
+            return AnyShapeStyle(LinearGradient(colors: [accent, accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
         }
+        return AnyShapeStyle(Color.clear)
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .fill(fillStyle)
     }
 }
 
@@ -737,11 +737,19 @@ private struct QualityOptionView: View {
     let identifier: String
     let action: () -> Void
 
+    private var titleColor: Color {
+        selected ? Color.white : Color.white.opacity(0.72)
+    }
+
+    private var titleWeight: Font.Weight {
+        selected ? .semibold : .regular
+    }
+
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
+                .font(.caption.weight(titleWeight))
+                .foregroundStyle(titleColor)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
                 .background {
@@ -762,11 +770,19 @@ private struct AspectOptionView: View {
     let identifier: String
     let action: () -> Void
 
+    private var titleColor: Color {
+        selected ? Color.white : Color.white.opacity(0.72)
+    }
+
+    private var titleWeight: Font.Weight {
+        selected ? .semibold : .regular
+    }
+
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.caption.weight(selected ? .semibold : .regular))
-                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
+                .font(.caption.weight(titleWeight))
+                .foregroundStyle(titleColor)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: 32)
@@ -798,37 +814,53 @@ private struct QualityCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("清晰度")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.9))
-                Spacer()
-                Text(hint)
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.5))
-            }
+            headerRow
             if !offlineOnly {
-                HStack(spacing: 4) {
-                    ForEach(options, id: \.self) { quality in
-                        QualityOptionView(
-                            title: shortLabel(quality),
-                            selected: downloadedDefinition == nil && normalizedQuality == quality,
-                            accent: accent,
-                            accentDeep: accentDeep,
-                            identifier: "player.more.quality." + (quality.isEmpty ? "auto" : quality)
-                        ) {
-                            onSelect(quality)
-                        }
-                    }
-                }
-                .padding(4)
-                .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+                optionsRow
             }
         }
         .padding(12)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
+    }
+
+    private var headerRow: some View {
+        HStack {
+            Text("清晰度")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.9))
+            Spacer()
+            Text(hint)
+                .font(.caption2)
+                .foregroundStyle(Color.white.opacity(0.5))
+        }
+    }
+
+    private var optionsRow: some View {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.self) { quality in
+                qualityOption(quality)
+            }
+        }
+        .padding(4)
+        .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+    }
+
+    private func qualityOption(_ quality: String) -> some View {
+        let title: String = shortLabel(quality)
+        let isSelected: Bool = downloadedDefinition == nil && normalizedQuality == quality
+        let key: String = quality.isEmpty ? "auto" : quality
+        let identifier: String = "player.more.quality." + key
+        let action: () -> Void = { onSelect(quality) }
+        return QualityOptionView(
+            title: title,
+            selected: isSelected,
+            accent: accent,
+            accentDeep: accentDeep,
+            identifier: identifier,
+            action: action
+        )
     }
 }
 
@@ -845,35 +877,49 @@ private struct AspectCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.9))
-                Spacer(minLength: 0)
-                Text(current.hint)
-                    .font(.caption2)
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .multilineTextAlignment(.trailing)
-            }
-            HStack(spacing: 4) {
-                ForEach(PlayerAspectMode.allCases, id: \.self) { mode in
-                    AspectOptionView(
-                        title: mode.label,
-                        selected: current == mode,
-                        accent: accent,
-                        accentDeep: accentDeep,
-                        identifier: "player.more.aspect." + mode.rawValue
-                    ) {
-                        onSelect(mode)
-                    }
-                }
-            }
-            .padding(4)
-            .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+            headerRow
+            optionsRow
         }
         .padding(12)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.9))
+            Spacer(minLength: 0)
+            Text(current.hint)
+                .font(.caption2)
+                .foregroundStyle(Color.white.opacity(0.6))
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var optionsRow: some View {
+        HStack(spacing: 4) {
+            ForEach(PlayerAspectMode.allCases, id: \.self) { mode in
+                aspectOption(mode)
+            }
+        }
+        .padding(4)
+        .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+    }
+
+    private func aspectOption(_ mode: PlayerAspectMode) -> some View {
+        let isSelected: Bool = current == mode
+        let identifier: String = "player.more.aspect." + mode.rawValue
+        let action: () -> Void = { onSelect(mode) }
+        return AspectOptionView(
+            title: mode.label,
+            selected: isSelected,
+            accent: accent,
+            accentDeep: accentDeep,
+            identifier: identifier,
+            action: action
+        )
     }
 }

@@ -18,7 +18,7 @@
   - `App/Features/Reader/ReaderViewModel.swift`、`App/Features/Explore/ExploreView.swift`、`App/Features/Modules/WebModuleViews.swift`
   - `.workbuddy/CHANGELOG.md`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、`git diff --check` 通过；茶杯狐狸真实播放页提取 m3u8 后 curl 返回 `206` 且 `Content-Type: application/vnd.apple.mpegurl`；Hi歌曲真实播放页解码 mp3 后 curl 返回 `206 audio/mpeg`；Bilibili 听书 jsLib `node --check` 通过并在模拟桥接下成功取到 m4s 音频地址且 curl 返回 `206`；本机为 Windows 无 Xcode，App 内实际点击交互需在 IPA 安装后确认。
-- **构建记录**：待 GitHub Actions `Build IPA` 编译验证。
+- **构建记录**：代码提交 `28715d3` + WebKit 代理回调签名修正 `f5d3aae`，GitHub Actions `Build IPA` [run #18](https://github.com/cbb0924/test/actions/runs/52689229781) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（37 MB，SHA256 `fc596534fc3e182b8a9b7eba9f7d8d307a24859570724a5bee38e9cb1b287060`）。
 
 ## 2026-12-30（规则：后续功能开发注释统一使用中文）
 

@@ -28,6 +28,7 @@
   - `Tests/LegadoCoreTests/MediaLibraryTests.swift`（新建）、`Tests/LegadoAppModelsTests/ExploreRegressionTests.swift`
   - `.workbuddy/CHANGELOG.md`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动与新增 Swift 文件无尾随空格、`git diff --check` 通过；`project.pbxproj` 新增文件引用 / 构建文件 / `Sources` 编译阶段登记与引用次数已核对；本机为 Windows 无 Xcode，功能与新增单测需以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：功能提交 `591e13b`（run #26 因 macOS runner 排队超时被取消后重跑，暴露 `AudioBookModels.remove(forKey:)` 条件绑定非可选值编译错误）+ 编译修复 `205669d`（顺带消除 `MediaLibraryStore.loadIfNeeded` 未使用 `try?` 结果警告），GitHub Actions `Build IPA` [run #27](https://github.com/cbb0924/test/actions/runs/52742145661) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `742ca780fac3ee6f62338a393c0314102a743241fbb1594e82c6afd78851dc3f`）。
 
 - **类型**：修复 / 功能
 - **改动摘要**：

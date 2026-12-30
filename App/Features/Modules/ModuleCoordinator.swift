@@ -1,4 +1,5 @@
 import Foundation
+import HongguoModule
 import SwiftUI
 
 /// Lifecycle contract each module implements so switching modules can release
@@ -15,6 +16,7 @@ protocol AppModuleLifecycle {
 enum AppModuleCoordinator {
     private static let lifecycles: [AppModuleLifecycle] = [
         ReaderModuleLifecycle(),
+        HongguoModuleLifecycle(),
         WebModuleLifecycle(module: .network),
         WebModuleLifecycle(module: .extensionApp),
     ]
@@ -31,11 +33,12 @@ enum AppModuleCoordinator {
     }
 
     /// Called when the stored module value changes underneath the coordinator
-    /// (for example after `activate` persists it). Releasing the reader's
-    /// playback is idempotent, so a repeated cleanup is harmless.
+    /// (for example after `activate` persists it). Every inactive module is
+    /// released; each lifecycle's deactivate is idempotent.
     static func didActivateStoredModule(_ module: AppModule) {
-        guard module != .reader else { return }
-        deactivate(.reader)
+        for lifecycle in lifecycles where lifecycle.module != module {
+            lifecycle.deactivate()
+        }
     }
 
     private static func deactivate(_ module: AppModule) {
@@ -50,6 +53,16 @@ private struct ReaderModuleLifecycle: AppModuleLifecycle {
 
     func deactivate() {
         ListeningSessionManager.shared.stopSession()
+    }
+}
+
+/// Stops Hongguo playback, network monitoring, account requests, update tasks,
+/// cache/preload work and window appearance overrides before its view tree goes.
+private struct HongguoModuleLifecycle: AppModuleLifecycle {
+    let module: AppModule = .hongguo
+
+    func deactivate() {
+        HongguoModuleBridge.deactivate()
     }
 }
 

@@ -10,10 +10,11 @@
 
 ## 1. 项目定位
 
-- 本仓库（iOS）是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 15，Swift 6；App 显示名称保持「阅读」。仓库路径见上方路径对照。
+- 本仓库（iOS）是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 16（集成红果 App 模块后不再兼容 iOS 15），Swift 6；App 显示名称保持「阅读」。仓库路径见上方路径对照。
 - 主要目录：
   - `App/`：SwiftUI 页面（`App/Features/<Feature>`）、应用入口 `LegadoApp.swift`、`RootTabView.swift`、`DesignSystem.swift` 与资源。
   - `Sources/LegadoCore/`：书源、规则引擎、网络、持久化、搜索、阅读、RSS、同步、TTS 等核心逻辑。
+  - `Modules/Hongguo/`：红果 App 独立模块（本地 Swift Package `HongguoModule`，源码、JS 资源与品牌资源均在模块内，与阅读 App 代码/命名空间隔离）。
   - `Tests/LegadoCoreTests/`、`Tests/LegadoAppModelsTests/`、`Tests/LegadoReaderTests/`、`Tests/LegadoReaderUITests/`：核心、页面模型、阅读器与 UI 测试。
   - `scripts/`、`docs/`：自检脚本、CI 辅助脚本与开发文档。
 - 详细开发说明见 `docs/DEVELOPMENT.md`，提交前先读相关章节。

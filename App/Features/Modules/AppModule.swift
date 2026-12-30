@@ -6,6 +6,7 @@ import SwiftUI
 /// previous module's background work so nothing keeps running or draining power.
 enum AppModule: String, CaseIterable, Identifiable, Sendable {
     case reader
+    case hongguo
     case network
     case extensionApp
 
@@ -24,6 +25,7 @@ enum AppModule: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .reader: "阅读 App"
+        case .hongguo: "红果 App"
         case .network: "网络模块"
         case .extensionApp: "拓展 App"
         }
@@ -32,6 +34,7 @@ enum AppModule: String, CaseIterable, Identifiable, Sendable {
     var subtitle: String {
         switch self {
         case .reader: "书架、发现、统计与书源规则"
+        case .hongguo: "短剧、漫剧、推荐与在线播放"
         case .network: "浏览器式上网：地址栏与快捷站点"
         case .extensionApp: "把常用网址做成卡片，点开即是移动网页"
         }
@@ -40,6 +43,7 @@ enum AppModule: String, CaseIterable, Identifiable, Sendable {
     var icon: String {
         switch self {
         case .reader: "books.vertical.fill"
+        case .hongguo: "play.rectangle.fill"
         case .network: "globe"
         case .extensionApp: "square.grid.2x2.fill"
         }
@@ -48,6 +52,7 @@ enum AppModule: String, CaseIterable, Identifiable, Sendable {
     var tabTitles: [String] {
         switch self {
         case .reader: ["书架", "发现", "统计", "我的"]
+        case .hongguo: ["首页", "发现", "片单", "我的"]
         case .network, .extensionApp: ["首页", "配置", "我的"]
         }
     }

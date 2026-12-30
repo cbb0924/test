@@ -5,8 +5,9 @@ import Testing
 @MainActor
 struct ModuleSwitchTests {
     @Test func moduleCatalogDescribesIndependentRoots() {
-        #expect(AppModule.allCases.map(\.title) == ["阅读 App", "网络模块", "拓展 App"])
+        #expect(AppModule.allCases.map(\.title) == ["阅读 App", "红果 App", "网络模块", "拓展 App"])
         #expect(AppModule.reader.tabTitles == ["书架", "发现", "统计", "我的"])
+        #expect(AppModule.hongguo.tabTitles == ["首页", "发现", "片单", "我的"])
         #expect(AppModule.network.tabTitles == ["首页", "配置", "我的"])
         #expect(AppModule.extensionApp.tabTitles == ["首页", "配置", "我的"])
         #expect(AppModule.reader.storageKey("webModules.v1") == "module.reader.webModules.v1")

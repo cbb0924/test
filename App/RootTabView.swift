@@ -1,3 +1,4 @@
+import HongguoModule
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -58,14 +59,14 @@ struct RootTabView: View {
             switch activeModule {
             case .reader:
                 readerTabView
+            case .hongguo:
+                HongguoModuleRootView { ModuleSwitcherView() }
             case .network:
                 NetworkModuleView()
             case .extensionApp:
                 ExtensionAppView()
             }
         }
-        .tint(ReadingTheme.accent)
-        .toggleStyle(SwitchToggleStyle(tint: ReadingTheme.toggleTint))
         .onChange(of: activeModuleRaw) { newValue in
             let module = AppModule(rawValue: newValue) ?? .reader
             AppModuleCoordinator.didActivateStoredModule(module)

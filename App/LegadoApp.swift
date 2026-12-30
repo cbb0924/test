@@ -1,3 +1,4 @@
+import HongguoModule
 import SwiftUI
 
 @main
@@ -131,6 +132,11 @@ struct LegadoApp: App {
 
 final class LegadoAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        ReaderScreenOrientation.supportedOrientations
+        MainActor.assumeIsolated {
+            if AppModuleCoordinator.currentModule == .hongguo {
+                return HongguoModuleBridge.supportedInterfaceOrientations
+            }
+            return ReaderScreenOrientation.supportedOrientations
+        }
     }
 }

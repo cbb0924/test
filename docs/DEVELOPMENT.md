@@ -3,7 +3,7 @@
 ## 环境
 
 - macOS；支持 Swift 6 的 Xcode，当前开发环境为 Xcode 26.1。
-- App 最低 iOS 15.0；核心包也可在 macOS 14+ 测试。
+- App 最低 iOS 16.0；核心包也可在 macOS 14+ 测试。
 - Swift Package Manager 依赖由 `Package.resolved` 锁定，初次解析需要网络。
 - 运行脚本需 Python 3 和 `rg`（ripgrep）。
 
@@ -99,13 +99,13 @@ RSS 界面回归还验证正文的手动刷新确实重新请求网络。核心�
 
 ## 兼容性验证
 
-最低部署版本为 iOS 15.0。`App/Compatibility.swift` 为导航、分享、照片选择和弹窗提供兼容实现；新增系统 API 时需保留最低版本路径。调试构建可用 `-uiLegacyCompatibility` 启动参数在新系统上执行旧版界面分支，对应回归位于 `Tests/LegadoReaderUITests/`。这些测试不能替代 iOS 15 真机或模拟器实测。
+最低部署版本为 iOS 16.0。`App/Compatibility.swift` 为导航、分享、照片选择和弹窗提供兼容实现；新增系统 API 时需保留最低版本路径。调试构建可用 `-uiLegacyCompatibility` 启动参数在新系统上执行旧版界面分支，对应回归位于 `Tests/LegadoReaderUITests/`。这些测试不能替代 iOS 16 真机或模拟器实测。
 
 搜索调度与缓存回归见 `Tests/LegadoCoreTests/SearchPerformanceTests.swift`，包括复杂书源限流和普通书源的及时执行；这些测试验证行为，不提供真实网络速度排名。
 
 ## iPhone Duo 与可变窗口
 
-用 Xcode 27.1 或更新版本构建，在 iOS 27.1 及以上读取 SwiftUI 的折痕区域。旧 SDK 保留按窗口尺寸排版的路径，最低部署版本仍为 iOS 15。布局和交互参考了 [happyhaha1 的 iPhone Duo 适配](https://github.com/happyhaha1/legado-ios/commit/14c7d2c18ced5569b6ddd5b1f8553f2395354962)。
+用 Xcode 27.1 或更新版本构建，在 iOS 27.1 及以上读取 SwiftUI 的折痕区域。旧 SDK 保留按窗口尺寸排版的路径，最低部署版本为 iOS 16。布局和交互参考了 [happyhaha1 的 iPhone Duo 适配](https://github.com/happyhaha1/legado-ios/commit/14c7d2c18ced5569b6ddd5b1f8553f2395354962)。
 
 - 在「外观 → 阅读布局」选择自动、单页或双页。双页用于分页文字，页码和朗读范围以一屏为单位。窗口较窄或字号、边距太大时回到单页。滚动和漫画保持各自的阅读方式。
 - 书架网格默认按宽度显示 2 到 6 列。用户已经选择的固定列数继续生效。

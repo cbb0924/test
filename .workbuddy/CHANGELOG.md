@@ -2,6 +2,26 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（新增红果 App 独立模块与多模块切换）
+
+- **类型**：功能 / 架构 / 依赖与样式隔离
+- **改动摘要**：
+  1. 将 `hongguo-ios-main` 的完整功能接入为独立模块目录 `Modules/Hongguo`（本地 Swift Package 产品 `HongguoModule`），红果源码、JS 协议资源、品牌资源与许可证均收拢在模块内；通过 `HongguoModuleRootView` / `HongguoModuleBridge` 暴露给阅读 App，避免与阅读 App 的 `RootView`、`AppModel`、`SettingsView`、`PlayerView` 等类型重名冲突。
+  2. 「我的 → 切换模块」新增「红果 App」卡片；切换后整页进入红果独立根视图（首页 / 发现 / 片单 / 我的），红果「我的」页也新增「切换模块」入口可返回阅读 App 或其他模块。模块切换协议补充 `HongguoModuleLifecycle`，停用旧模块时回收播放器、推荐预加载、账号请求与网络监听、更新任务、本地预约弹层、音频会话、屏幕方向锁、通知代理、`URLCache` 以及窗口深浅色覆盖。
+  3. 样式隔离：移除阅读 App 根节点对外的全局 `.tint` / `toggleStyle` 覆盖，改由阅读、网络、拓展模块各自设置；红果模块使用自己的主题、背景、TabBar 与窗口外观覆盖，退出模块时把窗口 `overrideUserInterfaceStyle` 还原为跟随系统，避免主题串色。`LegadoAppDelegate` 在红果模块激活时返回红果的屏幕方向锁，其他模块继续使用阅读 App 的方向策略。
+  4. 数据隔离：红果全部 `UserDefaults` 键统一加 `hongguo.` 前缀；本地预约通知标识改为 `hongguo.reservation.`；播放缓存、渐进缓存、离线下载、首页回看帧目录统一改为 `Hongguo...` 前缀；Keychain service 继续使用红果独立 `com.ooiua.hongguo.ios.*` 命名空间。
+  5. 依赖与编译冲突处理：红果使用 `NavigationStack` 等 iOS 16 API，App 与测试 target 及根 `Package.swift` 最低版本由 iOS 15 提升至 iOS 16；红果模块使用 Swift tools 5.9 / Swift 5 语言模式并链接 zlib，JS 与 BrandLogo 资源通过 SwiftPM 资源包和 `Bundle.module` 读取；移除仅在 iOS 27 SDK 可用的 `pixelBufferAndDisplayTime` 分支以兼容当前 Xcode 26.6 构建机；关闭红果独立 App 入口及启动自动检查红果新版本弹窗，避免宿主 App 版本号与红果清单冲突；`Info.plist` 已具备红果所需的本地网络、相册写入、后台音频与 ATS 权限。
+  6. 更新 `ModuleSwitchTests` 覆盖红果模块标题与页签；同步更新项目规则与开发文档中的最低 iOS 版本说明。
+- **关键文件**：
+  - `Modules/Hongguo/Package.swift`、`Modules/Hongguo/Sources/HongguoModule/HongguoModuleBridge.swift`
+  - `Modules/Hongguo/Sources/HongguoModule/**`（红果独立模块源码、`Resources/*.js`、`Assets.xcassets`）
+  - `App/Features/Modules/AppModule.swift`、`App/Features/Modules/ModuleCoordinator.swift`
+  - `App/RootTabView.swift`、`App/LegadoApp.swift`、`Legado.xcodeproj/project.pbxproj`、`Package.swift`
+  - `Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
+  - `.workbuddy/RULES.md`、`.workbuddy/CHANGELOG.md`、`docs/DEVELOPMENT.md`
+- **验证**：红果 4 个 JS 资源 `node --check` 通过；`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；红果资源目录 JSON 校验通过；Swift 改动文件括号/花括号静态平衡检查通过；`git diff --check` 与尾随空格检查干净。
+- **构建记录**：随本次提交触发 GitHub Actions `Build IPA`，成功后补充运行链接与 IPA 校验信息。
+
 ## 2026-12-30（视频返回闪黑修复 + 直播书源原生播放 + 双电脑路径规则）
 
 - **类型**：体验修复 / 功能补全 / 规则

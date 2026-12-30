@@ -11,6 +11,28 @@ private struct AudioChapterTransport: HTTPTransport {
     }
 }
 
+private struct AudioCacheTransport: StreamingHTTPTransport, Sendable {
+    let payload: Data
+    let contentType: String
+
+    func data(for request: URLRequest) async throws -> HTTPResponse {
+        let url = try #require(request.url)
+        return .init(data: payload, statusCode: 200, headers: ["Content-Type": contentType], finalURL: url)
+    }
+
+    func stream(for request: URLRequest) async throws -> HTTPStreamResponse {
+        let url = try #require(request.url)
+        let payload = payload
+        let headers = ["Content-Type": contentType]
+        let chunks = AsyncThrowingStream<Data, Error> { continuation in
+            continuation.yield(payload)
+            continuation.finish()
+        }
+        return .init(statusCode: 200, headers: headers, finalURL: url,
+                     expectedContentLength: Int64(payload.count), chunks: chunks)
+    }
+}
+
 struct AudioBookTests {
     private let book = Book(bookUrl: "https://audio.test/book", name: "有声书", origin: "https://audio.test")
     private var source: BookSource {
@@ -137,6 +159,46 @@ struct AudioBookTests {
         """
         let streams = AudioBookSourceResolver().resolveStreams(rawContent: html, chapter: chapter, source: source)
         #expect(streams.map(\.url.absoluteString) == ["https://audio.test/a.mp3?x=1&y=2", "https://cdn.test/b.m4a"])
+    }
+
+    @Test func extractsEscapedEncodedUrlFromUpdatedMusicPage() {
+        let expected = "https://cdn.test/audio/song0.mp3?token=a0"
+        let html = #"<script>const musicUrl = "https:\/\/example.test\/share"; const encodedUrl = "aHR0cHM6Ly9jZG4udGVzdC9hdWRpby9zb25nMC5tcDM\/dG9rZW49YTA=";</script>"#
+        #expect(AudioBookSourceResolver.extractEmbeddedAudioURL(fromHTML: html) == expected)
+    }
+
+    @Test func audioFallbackExtractsEscapedEncodedUrlWhenRuleReturnsPageAddress() async {
+        let expected = "https://cdn.test/audio/song0.mp3?token=a0"
+        let html = #"<script>const encodedUrl = "aHR0cHM6Ly9jZG4udGVzdC9hdWRpby9zb25nMC5tcDM\/dG9rZW49YTA=";</script>"#
+        var audio = source
+        var rules = ContentRule()
+        rules.content = "@js:baseUrl"
+        audio.ruleContent = rules
+        var episode = chapter
+        episode.url = "https://audio.test/player/1"
+        let service = NetworkBookService(transport: AudioChapterTransport(body: html))
+        let report = await service.loadContent(book: book, chapter: episode, source: audio)
+        #expect(report.diagnostics.isEmpty)
+        #expect(report.content == expected)
+    }
+
+    @Test @MainActor func audioCacheStoresAndReusesLocalStreams() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let payload = Data([0x49, 0x44, 0x33, 0x01, 0x02])
+        let cache = AudioTrackCache(directory: root,
+                                    transport: AudioCacheTransport(payload: payload, contentType: "audio/mpeg"))
+        let key = "https://music.test/book|https://music.test/player/1"
+        let remote = AudioStreamRequest(url: URL(string: "https://cdn.test/song.mp3?token=1")!,
+                                        headers: ["Referer": "https://music.test/"])
+        #expect(cache.cachedStreams(forKey: key) == nil)
+        let local = try await cache.store(streams: [remote], forKey: key) { _ in }
+        #expect(local.count == 1)
+        #expect(local[0].url.isFileURL)
+        #expect(try Data(contentsOf: local[0].url) == payload)
+        #expect(cache.cachedStreams(forKey: key)?.map(\.url) == local.map(\.url))
+        cache.remove(forKey: key)
+        #expect(cache.cachedStreams(forKey: key) == nil)
     }
 
     @Test func validResumePositionTakesPrecedenceOverOpeningCredits() {

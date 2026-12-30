@@ -952,8 +952,8 @@ final class ReaderViewModel: ObservableObject {
                                                    nextChapterURL: nextChapter?.url, forceRefresh: forceRefresh || clearCache).report
         }
         guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
-        // 旧版本缓存可能保存了占位文案，命中后强制重新解析播放页直链。
-        if Self.isVideoPlaceholderContent(report.content) {
+        // 旧版本缓存可能保存了占位文案或播放页地址，命中后强制重新解析真实音频直链。
+        if Self.isVideoPlaceholderContent(report.content) || Self.audioContentIsPageAddress(report.content, chapter: chapter) {
             report = await contentCoordinator.load(book: requestedBook, chapter: chapter, source: source,
                                                    nextChapterURL: nextChapter?.url, forceRefresh: true).report
             guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
@@ -1129,6 +1129,24 @@ final class ReaderViewModel: ObservableObject {
     private static func isVideoPlaceholderContent(_ content: String) -> Bool {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         return text == "请刷新查看内容" || text == "其实...1+1=2!"
+    }
+
+    private static let directAudioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "amr"]
+
+    /// 旧版音频缓存把播放页地址当成直链保存时，AVPlayer 会因拿到 HTML 报错；
+    /// 这里识别正文结果仍等于章节页地址的情况并触发一次强制刷新。
+    private static func audioContentIsPageAddress(_ content: String, chapter: BookChapter) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !value.isEmpty else { return false }
+        let ext = (URL(string: trimmed) ?? URL(string: chapter.url))?.pathExtension.lowercased() ?? ""
+        guard !directAudioExtensions.contains(ext) else { return false }
+        for candidate in [chapter.url, chapter.baseUrl] {
+            let target = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !target.isEmpty, value == target { return true }
+        }
+        return false
     }
 
     func prepareAdjacentWindows() {

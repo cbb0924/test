@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SwiftSoup
 
 public enum AudioPlayMode: Int, Codable, CaseIterable, Identifiable, Sendable {
@@ -200,16 +201,19 @@ public struct AudioBookSourceResolver: Sendable {
     public static func extractEmbeddedAudioURL(fromHTML html: String) -> String? {
         guard !html.isEmpty else { return nil }
         let fullRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        // 音乐站经常把变量从 let code 改为 const encodedUrl，且 Base64 中的 / 会被转义成 \/。
         let patterns = [
-            #"(?i)(?:const|let|var)\s+(?:encodedUrl|code|audioUrl)\s*=\s*["']([A-Za-z0-9+/=_\-\s]{16,})["']"#,
-            #"(?i)(?:encodedUrl|audioUrl)\s*:\s*["']([A-Za-z0-9+/=_\-\s]{16,})["']"#
+            #"(?i)(?:const|let|var)\s+(?:encodedUrl|code|audioUrl|playUrl|musicUrl)\s*=\s*["']((?:\\.|[^"'\\]){16,})["']"#,
+            #"(?i)(?:encodedUrl|audioUrl|playUrl|musicUrl)\s*:\s*["']((?:\\.|[^"'\\]){16,})["']"#
         ]
         for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: html, range: fullRange),
-                  let valueRange = Range(match.range(at: 1), in: html) else { continue }
-            let cleaned = String(html[valueRange]).filter { !$0.isWhitespace }
-            if let decoded = decodeBase64URL(cleaned) { return decoded }
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            for match in regex.matches(in: html, range: fullRange) {
+                guard let valueRange = Range(match.range(at: 1), in: html) else { continue }
+                let unescaped = unescapeJavaScriptString(String(html[valueRange]))
+                let cleaned = unescaped.filter { !$0.isWhitespace }
+                if let decoded = decodeBase64URL(cleaned) { return decoded }
+            }
         }
         let markup = extractAudioMarkup(html)
         if markup != html {
@@ -218,6 +222,50 @@ public struct AudioBookSourceResolver: Sendable {
                 .first { $0.lowercased().hasPrefix("http://") || $0.lowercased().hasPrefix("https://") }
         }
         return nil
+    }
+
+    private static func unescapeJavaScriptString(_ value: String) -> String {
+        guard value.contains("\\") else { return value }
+        var result = ""
+        let characters = Array(value)
+        var index = 0
+        while index < characters.count {
+            let current = characters[index]
+            guard current == "\\", index + 1 < characters.count else {
+                result.append(current)
+                index += 1
+                continue
+            }
+            let next = characters[index + 1]
+            switch next {
+            case "/": result.append("/"); index += 2
+            case "\\": result.append("\\"); index += 2
+            case "\"": result.append("\""); index += 2
+            case "'": result.append("'"); index += 2
+            case "u" where index + 5 < characters.count:
+                let hex = String(characters[(index + 2)...(index + 5)])
+                if let scalar = UInt32(hex, radix: 16), let unicode = UnicodeScalar(scalar) {
+                    result.unicodeScalars.append(unicode)
+                    index += 6
+                } else {
+                    result.append(next)
+                    index += 2
+                }
+            case "x" where index + 3 < characters.count:
+                let hex = String(characters[(index + 2)...(index + 3)])
+                if let scalar = UInt32(hex, radix: 16), let unicode = UnicodeScalar(scalar) {
+                    result.unicodeScalars.append(unicode)
+                    index += 4
+                } else {
+                    result.append(next)
+                    index += 2
+                }
+            default:
+                result.append(next)
+                index += 2
+            }
+        }
+        return result
     }
 
     private static func decodeBase64URL(_ value: String) -> String? {
@@ -360,5 +408,165 @@ public struct LRCLyricParser: Sendable {
             else { high = middle }
         }
         return low == 0 ? nil : low - 1
+    }
+}
+
+/// 将当前音乐/听书章节的音频流缓存到本地，供播放页离线复用；缓存按书籍与章节地址区分。
+@MainActor
+public final class AudioTrackCache {
+    public enum CacheError: LocalizedError, Sendable {
+        case emptyStreams
+        case invalidAudio
+        case emptyFile
+        case writeFailed
+
+        public var errorDescription: String? {
+            switch self {
+            case .emptyStreams: "当前没有可缓存的音频地址。"
+            case .invalidAudio: "服务器返回的不是音频内容。"
+            case .emptyFile: "缓存的音频文件为空。"
+            case .writeFailed: "无法写入音频缓存文件。"
+            }
+        }
+    }
+
+    public static let shared = AudioTrackCache()
+
+    private let baseDirectory: URL
+    private let transport: any StreamingHTTPTransport
+
+    public init(
+        directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Legado", isDirectory: true)
+            .appendingPathComponent("AudioCache", isDirectory: true),
+        transport: any StreamingHTTPTransport = URLSessionHTTPTransport.shared
+    ) {
+        baseDirectory = directory
+        self.transport = transport
+    }
+
+    public func cachedStreams(forKey key: String) -> [AudioStreamRequest]? {
+        let directory = cacheDirectory(forKey: key)
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        let entries = urls.compactMap { url -> (Int, URL)? in
+            guard let index = Int(url.deletingPathExtension().lastPathComponent), index >= 0 else { return nil }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values?.isRegularFile == true, (values?.fileSize ?? 0) > 0 else { return nil }
+            return (index, url)
+        }.sorted { $0.0 < $1.0 }
+        guard !entries.isEmpty, entries.enumerated().allSatisfy({ $0.offset == $0.element.0 }) else { return nil }
+        return entries.map { AudioStreamRequest(url: $0.1, headers: [:]) }
+    }
+
+    public func remove(forKey key: String) {
+        try? FileManager.default.removeItem(at: cacheDirectory(forKey: key))
+    }
+
+    public func store(
+        streams: [AudioStreamRequest],
+        forKey key: String,
+        onProgress: @escaping @MainActor (Double) -> Void
+    ) async throws -> [AudioStreamRequest] {
+        guard !streams.isEmpty else { throw CacheError.emptyStreams }
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        let staging = baseDirectory.appendingPathComponent("staging-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: staging) }
+
+        onProgress(0)
+        var completed = 0
+        var lastReported = 0.0
+        for (index, stream) in streams.enumerated() {
+            try Task.checkCancellation()
+            var request = URLRequest(url: stream.url)
+            request.httpMethod = "GET"
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            for (name, value) in stream.headers {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            let response = try await transport.stream(for: request)
+            let contentType = response.headers.first {
+                $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame
+            }?.value.lowercased() ?? ""
+            if contentType.contains("text/html") || contentType.contains("application/json") {
+                throw CacheError.invalidAudio
+            }
+            let destination = staging.appendingPathComponent("\(index).\(Self.fileExtension(for: stream.url, contentType: contentType))")
+            guard fileManager.createFile(atPath: destination.path, contents: nil) else {
+                throw CacheError.writeFailed
+            }
+            let handle = try FileHandle(forWritingTo: destination)
+            var received: Int64 = 0
+            var checkedLeadingBytes = false
+            do {
+                for try await chunk in response.chunks {
+                    try Task.checkCancellation()
+                    guard !chunk.isEmpty else { continue }
+                    if !checkedLeadingBytes {
+                        checkedLeadingBytes = true
+                        let leading = String(decoding: chunk.prefix(128), as: UTF8.self)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .lowercased()
+                        if leading.hasPrefix("<!doctype") || leading.hasPrefix("<html") || leading.hasPrefix("{") {
+                            throw CacheError.invalidAudio
+                        }
+                    }
+                    try handle.write(contentsOf: chunk)
+                    received += Int64(chunk.count)
+                    let expected = response.expectedContentLength ?? 0
+                    let fraction = expected > 0 ? min(1, Double(received) / Double(expected)) : 0
+                    let progress = (Double(completed) + fraction) / Double(streams.count)
+                    if progress - lastReported >= 0.01 || progress >= 1 {
+                        lastReported = progress
+                        onProgress(progress)
+                    }
+                }
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            guard received > 0 else { throw CacheError.emptyFile }
+            completed += 1
+            let progress = Double(completed) / Double(streams.count)
+            if progress - lastReported >= 0.01 || progress >= 1 {
+                lastReported = progress
+                onProgress(progress)
+            }
+        }
+
+        try Task.checkCancellation()
+        let destination = cacheDirectory(forKey: key)
+        if fileManager.fileExists(atPath: destination.path) {
+            try fileManager.removeItem(at: destination)
+        }
+        try fileManager.moveItem(at: staging, to: destination)
+        onProgress(1)
+        return cachedStreams(forKey: key) ?? []
+    }
+
+    private func cacheDirectory(forKey key: String) -> URL {
+        baseDirectory.appendingPathComponent(Self.digest(key), isDirectory: true)
+    }
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func fileExtension(for url: URL, contentType: String) -> String {
+        let ext = url.pathExtension.lowercased()
+        if ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "amr"].contains(ext) { return ext }
+        if contentType.contains("mpeg") { return "mp3" }
+        if contentType.contains("mp4") || contentType.contains("m4a") { return "m4a" }
+        if contentType.contains("flac") { return "flac" }
+        if contentType.contains("wav") { return "wav" }
+        if contentType.contains("aac") { return "aac" }
+        if contentType.contains("ogg") || contentType.contains("opus") { return "ogg" }
+        return "mp3"
     }
 }

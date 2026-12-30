@@ -26,6 +26,13 @@ struct AudioChapter: Sendable {
     }
 }
 
+enum AudioCacheState: Equatable {
+    case none
+    case downloading(Double)
+    case cached
+    case failed(String)
+}
+
 /// Own the chapter transition independent of SwiftUI redraws. Remote commands
 /// and end-of-item callbacks must also advance while the screen is locked.
 @MainActor
@@ -38,8 +45,10 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
     private let activity: ReadingActivityModel
     @Published private(set) var chapter: AudioChapter?
     @Published private(set) var config: BookReadConfig
+    @Published private(set) var cacheState: AudioCacheState = .none
     @Published var saveError: String?
     private var loading: Task<Void, Never>?
+    private var cacheTask: Task<Void, Never>?
     private var pendingWrite: Task<Void, Never>?
     private var active = false
     private var switching = false
@@ -115,6 +124,8 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
     func stop(onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
         guard active else { return }
         loading?.cancel()
+        cacheTask?.cancel()
+        cacheTask = nil
         player.stop()
         checkpoint(continuing: false)
         active = false
@@ -150,14 +161,28 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
         load()
     }
 
+    private var cacheKey: String? {
+        guard reader.book.origin != "local", let chapter = reader.currentChapter else { return nil }
+        return "\(reader.book.bookUrl)|\(chapter.url)"
+    }
+
     func reload(clearCache: Bool = false) {
         guard active, !switching else { return }
+        if clearCache, let key = cacheKey {
+            cacheTask?.cancel()
+            cacheTask = nil
+            AudioTrackCache.shared.remove(forKey: key)
+            cacheState = .none
+        }
         player.beginLoading()
         load(forceRefresh: true, clearCache: clearCache)
     }
 
     private func load(forceRefresh: Bool = false, clearCache: Bool = false) {
         loading?.cancel()
+        cacheTask?.cancel()
+        cacheTask = nil
+        cacheState = .none
         chapter = nil
         lastSave = .distantPast
         guard let current = reader.currentChapter, !current.isVolume, !current.isStandaloneAudioSubtitle else {
@@ -174,27 +199,113 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
                         chapterTitle: localChapter.title, savedMilliseconds: position)
             return
         }
+        let key = cacheKey
         loading = Task { [weak self, reader, source = reader.imageSource] in
+            // 已缓存音频直接使用本地文件，断网或音源临时失效时也能播放；手动刷新时重新走书源。
+            if !forceRefresh, let key, let cached = AudioTrackCache.shared.cachedStreams(forKey: key) {
+                guard let self, !Task.isCancelled, active else { return }
+                self.playCached(cached, title: current.title, source: source)
+                return
+            }
             do {
                 let report = try await reader.loadAudioChapter(forceRefresh: forceRefresh, clearCache: clearCache)
                 try Task.checkCancellation()
                 if let failure = report.diagnostics.first(where: { $0.severity == .error }) {
-                    self?.player.fail(failure.message)
+                    guard let self else { return }
+                    if let cached = key.flatMap({ AudioTrackCache.shared.cachedStreams(forKey: $0) }) {
+                        guard !Task.isCancelled, active else { return }
+                        self.playCached(cached, title: current.title, source: source)
+                    } else {
+                        self.player.fail(failure.message)
+                    }
                     return
                 }
                 guard !report.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    self?.player.fail(report.diagnostics.first?.message ?? "书源未返回音频地址。")
+                    guard let self else { return }
+                    if let cached = key.flatMap({ AudioTrackCache.shared.cachedStreams(forKey: $0) }) {
+                        guard !Task.isCancelled, active else { return }
+                        self.playCached(cached, title: current.title, source: source)
+                    } else {
+                        self.player.fail(report.diagnostics.first?.message ?? "书源未返回音频地址。")
+                    }
                     return
                 }
-                let chapter = await AudioChapter.prepare(report, chapter: current, source: source)
+                let prepared = await AudioChapter.prepare(report, chapter: current, source: source)
                 guard let self, !Task.isCancelled, active else { return }
-                self.chapter = chapter
-                player.load(streams: chapter.streams, book: reader.book, source: source,
-                            chapterTitle: chapter.title, savedMilliseconds: position)
+                let cached = key.flatMap({ AudioTrackCache.shared.cachedStreams(forKey: $0) })
+                if !forceRefresh, let cached {
+                    self.cacheState = .cached
+                    let cachedChapter = AudioChapter(title: prepared.title, streams: cached,
+                                                     lyrics: prepared.lyrics, supplement: prepared.supplement)
+                    self.chapter = cachedChapter
+                    player.load(streams: cached, book: reader.book, source: source,
+                                chapterTitle: cachedChapter.title, savedMilliseconds: position)
+                } else {
+                    self.cacheState = cached == nil ? .none : .cached
+                    self.chapter = prepared
+                    player.load(streams: prepared.streams, book: reader.book, source: source,
+                                chapterTitle: prepared.title, savedMilliseconds: position)
+                }
             } catch {
-                if !Task.isCancelled { self?.player.fail(error.localizedDescription) }
+                guard let self else { return }
+                if Task.isCancelled { return }
+                if let cached = key.flatMap({ AudioTrackCache.shared.cachedStreams(forKey: $0) }) {
+                    guard active else { return }
+                    self.playCached(cached, title: current.title, source: source)
+                } else {
+                    self.player.fail(error.localizedDescription)
+                }
             }
         }
+    }
+
+    private func playCached(_ streams: [AudioStreamRequest], title: String, source: BookSource) {
+        cacheState = .cached
+        let cachedChapter = AudioChapter(title: title, streams: streams, lyrics: [], supplement: "")
+        chapter = cachedChapter
+        player.load(streams: streams, book: reader.book, source: source,
+                    chapterTitle: cachedChapter.title, savedMilliseconds: position)
+    }
+
+    func cacheCurrent() {
+        guard let key = cacheKey, let current = chapter, !current.streams.isEmpty else { return }
+        if case .downloading = cacheState { return }
+        if case .cached = cacheState { return }
+        cacheTask?.cancel()
+        cacheState = .downloading(0)
+        let streams = current.streams
+        cacheTask = Task { [weak self] in
+            do {
+                _ = try await AudioTrackCache.shared.store(streams: streams, forKey: key) { [weak self] progress in
+                    guard let self, self.cacheKey == key else { return }
+                    self.cacheState = .downloading(min(max(progress, 0), 1))
+                }
+                guard !Task.isCancelled, let self, self.cacheKey == key else { return }
+                self.cacheState = .cached
+            } catch {
+                guard let self, self.cacheKey == key else { return }
+                if Task.isCancelled || self.cacheState == .cached {
+                    if self.cacheState != .cached { self.cacheState = .none }
+                    return
+                }
+                self.cacheState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func cancelCache() {
+        guard case .downloading = cacheState else { return }
+        cacheTask?.cancel()
+        cacheTask = nil
+        cacheState = .none
+    }
+
+    func removeCachedCurrent() {
+        guard let key = cacheKey else { return }
+        cacheTask?.cancel()
+        cacheTask = nil
+        AudioTrackCache.shared.remove(forKey: key)
+        cacheState = .none
     }
 
     func updateSettings(_ change: (inout BookReadConfig) -> Void) {
@@ -334,7 +445,7 @@ private struct AudioPlayerPage: View {
     @State private var descending = false
     @State private var scrubTime: Double?
     @State private var panel = Panel.cover
-    @State private var confirmsClear = false
+    @State private var confirmation: AudioConfirmation?
 
     private enum Sheet: Identifiable {
         case chapters, credits, sources(Book)
@@ -349,6 +460,11 @@ private struct AudioPlayerPage: View {
 
     private enum Panel: String, Hashable {
         case cover = "封面", lyrics = "歌词", supplement = "副文"
+    }
+
+    private enum AudioConfirmation: String, Identifiable, Equatable {
+        case clearChapter, removeCache
+        var id: String { rawValue }
     }
 
     private var book: Book { reader.book }
@@ -396,8 +512,22 @@ private struct AudioPlayerPage: View {
         .tint(ReadingTheme.accent)
         .onChange(of: reader.chapterLoadGeneration) { _ in scrubTime = nil }
         .sheet(item: $sheet) { sheetContent($0) }
-        .confirmationDialog("清空本章缓存并重新加载音频？", isPresented: $confirmsClear, titleVisibility: .visible) {
-            Button("清空并重试", role: .destructive) { session.reload(clearCache: true) }
+        .confirmationDialog(confirmation == .removeCache ? "删除当前音频缓存？" : "清空本章缓存并重新加载音频？",
+                            isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+                            titleVisibility: .visible) {
+            if confirmation == .removeCache {
+                Button("删除缓存", role: .destructive) {
+                    session.removeCachedCurrent()
+                    confirmation = nil
+                }
+            } else {
+                Button("清空并重试", role: .destructive) {
+                    session.reload(clearCache: true)
+                    confirmation = nil
+                }
+            }
+        } message: {
+            if confirmation == .removeCache { Text("删除后再次播放会重新从书源加载音频。") }
         }
         .alert("听书设置", isPresented: Binding(get: { session.saveError != nil }, set: { _ in session.saveError = nil })) {
             Button("好") { session.saveError = nil }
@@ -420,7 +550,7 @@ private struct AudioPlayerPage: View {
                 Button("换源", systemImage: "arrow.triangle.2.circlepath") { showSources() }
                 Button("刷新本章", systemImage: "arrow.clockwise") { session.reload() }
                 Button("跳过片头片尾", systemImage: "scissors") { sheet = .credits }
-                Button("清空本章缓存", systemImage: "trash", role: .destructive) { confirmsClear = true }
+                Button("清空本章缓存", systemImage: "trash", role: .destructive) { confirmation = .clearChapter }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
             }
@@ -634,7 +764,7 @@ private struct AudioPlayerPage: View {
 
     private var shortcuts: some View {
         let credits = session.config.openCredits > 0 || session.config.closeCredits > 0
-        return HStack(spacing: 8) {
+        return HStack(spacing: 6) {
             Menu {
                 Picker("播放倍速", selection: Binding(get: { player.speed }, set: { value in
                     session.updateSettings { $0.playSpeed = value }
@@ -650,9 +780,44 @@ private struct AudioPlayerPage: View {
             } label: { capsule(timerText, image: "moon", active: player.sleepTimer != .off) }
             Button { sheet = .credits } label: { capsule("片头片尾", image: "scissors", active: credits) }
                 .accessibilityValue(credits ? "片头 \(session.config.openCredits) 秒，片尾 \(session.config.closeCredits) 秒" : "未设置")
+            if book.origin != "local" {
+                cacheShortcut
+            }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
+    }
+
+    @ViewBuilder private var cacheShortcut: some View {
+        switch session.cacheState {
+        case .none:
+            Button { session.cacheCurrent() } label: {
+                capsule("缓存", image: "arrow.down.circle", active: false)
+            }
+            .disabled(session.chapter == nil)
+            .opacity(session.chapter == nil ? 0.4 : 1)
+            .accessibilityLabel("缓存当前音频")
+        case .downloading(let progress):
+            Button { session.cancelCache() } label: {
+                capsule("缓存 \(cachePercent(progress))%", image: "arrow.down.circle.fill", active: true)
+            }
+            .accessibilityLabel("正在缓存 \(cachePercent(progress))%，轻点取消")
+        case .cached:
+            Button { confirmation = .removeCache } label: {
+                capsule("已缓存", image: "checkmark.circle.fill", active: true)
+            }
+            .accessibilityLabel("已缓存，轻点管理")
+        case .failed:
+            Button { session.cacheCurrent() } label: {
+                capsule("缓存失败", image: "arrow.clockwise.circle", active: false)
+            }
+            .disabled(session.chapter == nil)
+            .accessibilityLabel("缓存失败，轻点重试")
+        }
+    }
+
+    private func cachePercent(_ progress: Double) -> Int {
+        Int((min(max(progress, 0), 1) * 100).rounded())
     }
 
     private func capsule(_ title: String, image: String, active: Bool) -> some View {
@@ -661,7 +826,7 @@ private struct AudioPlayerPage: View {
             Text(title).monospacedDigit()
         }
         .font(.footnote.weight(.medium))
-        .lineLimit(1).minimumScaleFactor(0.75)
+        .lineLimit(1).minimumScaleFactor(0.7)
         .foregroundStyle(active ? ReadingTheme.onAccent : ReadingTheme.accent)
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(active ? ReadingTheme.accentFill : ReadingTheme.accentSoft, in: Capsule())

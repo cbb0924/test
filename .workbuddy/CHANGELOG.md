@@ -2,6 +2,24 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（修复 Hi歌曲音乐网播放页解析 + 音乐/听书章节本地缓存）
+
+- **类型**：修复 / 功能
+- **改动摘要**：
+  1. 修复音乐书源解析失败：Hi歌曲音乐网播放页已改为 `const encodedUrl = "..."`（Base64 中含转义斜杠 `\/`），而书源旧规则只匹配 `let code`，不匹配时返回播放页地址，内置兜底正则也被转义斜杠截断，最终把 HTML 页面交给 AVPlayer 导致「操作已停止」/无法播放。
+  2. 扩展 `AudioBookSourceResolver.extractEmbeddedAudioURL`：兼容 `encodedUrl / code / audioUrl / playUrl / musicUrl` 变量及对象字段，按 JS 字符串规则还原 `\/`、`\uXXXX`、`\xXX` 等转义后解码 Base64；遍历全部候选而不是只取第一个，避免先匹配到分享链接等非音频变量后放弃。
+  3. `ReaderViewModel.loadAudioChapter` 识别旧内容缓存中仍保存章节页地址的情况（排除 `.mp3/.m4a` 等直链扩展名），自动强制刷新一次，修复升级后旧缓存仍把播放页 URL 当音频的问题。
+  4. 音乐播放页新增缓存功能（`AudioTrackCache`，保存在 `Application Support/Legado/AudioCache`，按书名与章节地址隔离）：底部快捷栏新增「缓存 / 缓存 xx% / 已缓存 / 缓存失败」按钮，下载时显示进度并可轻点取消，已缓存后轻点可确认删除；缓存包含多段音频流，校验 HTTP 内容不是 HTML/JSON 且写入临时目录成功后再原子替换。
+  5. 已缓存章节再次打开时直接使用本地文件播放，断网或音源临时失效也能播放；手动「刷新本章」时重新走书源，书源失败时仍回退本地缓存；「清空本章缓存」会同时清理解析缓存与音频缓存；切换章节、停止播放或切换模块时取消未完成的缓存任务并清理临时文件；本地导入音乐不显示缓存按钮。
+- **关键文件**：
+  - `Sources/LegadoCore/Book/AudioBookModels.swift`（Base64 兜底提取、JS 字符串反转义、`AudioTrackCache`）
+  - `App/Features/Reader/ReaderViewModel.swift`（旧播放页地址缓存自动刷新）
+  - `App/Features/Reader/ReaderAudioView.swift`（播放页缓存状态、快捷按钮、确认框与离线回退）
+  - `Tests/LegadoCoreTests/AudioBookTests.swift`（转义 Base64 提取、书源规则回退与缓存读写测试）
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；已用线上 `higequ.com` 播放页 HTML 验证新正则能解码出可访问的 kuwo CDN 音频直链（HTTP 206，`audio/mpeg`）；本机为 Windows 无 Xcode，音频缓存实际下载 / 离线播放与旧缓存刷新需在 IPA 构建安装后验证。
+- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+
 ## 2026-12-30（我的设置搜索 + 侧边功能栏 + 阅读悬浮栏优化 + 自绘可拖动滚动条 + 音乐列表循环默认）
 
 - **类型**：功能 / 体验优化 / 性能与耗电优化

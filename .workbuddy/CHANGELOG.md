@@ -13,6 +13,7 @@
   5. 侧边栏全局化：`AppSidebarHost` 改由独立浮层窗口 `SidebarOverlayWindow` 承载（`SidebarOverlayInstaller` / `SidebarOverlayInstallerView`，挂在 `RootTabView` 背景），`AppSidebarEnvironment` 在 `LegadoApp.init` 中共享应用级模型；`SidebarHitRegions` 仅让把手和展开面板接收触摸、其余位置 `hitTest` 穿透，使侧边栏在阅读正文、音乐播放、视频播放等全屏模态页面也能显示；展开面板改为顶部模块名与关闭按钮固定、中间内容（实时状态 / 当前模块 / 媒体快捷控制）可滚动、底部「返回 / 设置 / 收起」固定，新增 `SidebarNavigationBack.goBack()` 实现返回上一级（优先回退最上层页面内导航栈，否则关闭最上层模态页），「收起」改为强调色填充 + 主色文字，不再使用灰色文字；同步更新 `SidebarSettingsView` 说明文案。
 - **涉及文件**：`Sources/LegadoCore/Media/VideoCacheStore.swift`、`App/Features/Media/MediaCenterViews.swift`、`App/Compatibility.swift`、`App/Features/Modules/ModuleViews.swift`、`App/Features/Settings/OtherSettingsView.swift`、`App/LegadoApp.swift`、`App/RootTabView.swift`。
 - **验证**：`scripts/tests` 8 项单测通过；`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；改动文件无尾随空格、`git diff --check` 通过；加密 HLS 与侧边栏浮层行为需以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：提交 `f1f2e52`，GitHub Actions `Build IPA` [run #28](https://github.com/cbb0924/test/actions/runs/52749605168) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `46929143803b221718edbb182481d5160fcf6207c3a92bd625c39933e99812da`）。
 
 ## 2026-12-30（整书离线统一媒体缓存 + 音乐歌单 / 视频播放单 / 图库文件夹 + 视频与图片缓存 + 发现页下拉刷新修复 + 目录自绘滚动条）
 

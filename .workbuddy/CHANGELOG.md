@@ -19,7 +19,7 @@
   - `App/Features/Modules/ModuleViews.swift`、`App/DesignSystem.swift`、`.workbuddy/RULES.md`
   - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与实机交互以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `df4d04c`（修复提交 `d8e245f`），GitHub Actions `Build IPA` [run #33](https://github.com/cbb0924/test/actions/runs/52847044457) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`，SHA256 `035853b42987d0aae5df860c7b63e44737b1ec2e6b05eff29d5512f5d8694eaf`。
 
 ## 2026-12-31（书源分组密码锁与隐藏内容过滤 + 侧边栏一键上锁 + 发现页取消置顶 + 书源分组选择 + 漫画与图库翻页卡顿优化）
 

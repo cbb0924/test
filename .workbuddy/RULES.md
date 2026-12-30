@@ -1,11 +1,11 @@
 # Legado iOS 项目规则
 
-> 本文件是 `F:\workbudySpace\iphone\test`（阅读 App / Legado iOS）的长期规则，对后续所有改动生效。
-> 规则文件与变动记录随代码一起提交到仓库的 `.workbuddy/` 目录；每次改动必须同步更新 `.workbuddy/CHANGELOG.md`。
+> 本文件是 `D:\workbudySpace\IPhoneApp\legado-ios-main`（阅读 App / Legado iOS）的长期规则，对后续所有改动生效。
+> 规则文件与变动记录随代码一起提交到仓库的 `.workbuddy/` 目录；每次改动必须同步更新 `.workbuddy/CHANGELOG.md`，后续任何规则新增或修改也必须同步更新本文件与 `.workbuddy/CHANGELOG.md`。
 
 ## 1. 项目定位
 
-- 本仓库 `F:\workbudySpace\iphone\test` 是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 15，Swift 6。
+- 本仓库 `D:\workbudySpace\IPhoneApp\legado-ios-main` 是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 15，Swift 6；App 显示名称保持「阅读」。
 - 主要目录：
   - `App/`：SwiftUI 页面（`App/Features/<Feature>`）、应用入口 `LegadoApp.swift`、`RootTabView.swift`、`DesignSystem.swift` 与资源。
   - `Sources/LegadoCore/`：书源、规则引擎、网络、持久化、搜索、阅读、RSS、同步、TTS 等核心逻辑。
@@ -15,7 +15,7 @@
 
 ## 2. 安卓版参考项目
 
-- 安卓版阅读 App 位于 `F:\workbudySpace\iphone\read---backup-develop`，是**只读参考**，不要修改、不要提交到本仓库。
+- 安卓版阅读 App 位于 `D:\workbudySpace\IPhoneApp\read---backup-develop`，是**只读参考**，不要修改、不要提交到本仓库。
 - iOS 版做功能补全、交互对齐或修 bug 时，优先到安卓项目中查对应实现（`app/`、`modules/`、书源规则、阅读排版、TTS、同步、导入导出等），理解其数据模型与边界逻辑后再用 Swift 惯用方式实现。
 - 参考安卓逻辑不等于照搬：保持 iOS 现有的分层、命名、Swift 6 并发安全与 SwiftUI 架构；两端行为有差异时以 iOS 现有约定为准，并在提交说明里写清取舍。
 
@@ -58,7 +58,7 @@
 
 后续会为 App 增加**多模块**能力，作为长期架构约束，新增功能时不得违背：
 
-- **入口与形态**：在「我的」页签中提供模块切换入口；用户切换模块后，App 呈现为**另一个完整的独立模块**（相当于 App 里嵌套了另一个 App），而不是在原模块上叠加几个页面。
+- **入口与形态**：在「我的」页签中提供模块切换入口；用户切换模块后，App 呈现为**另一个完整的独立模块**（相当于 App 里嵌套了另一个 App），而不是在原模块上叠加几个页面。若通过搜索框输入指定编码等其他入口进入独立模块，同样按需创建并通过独立的根视图呈现，不得影响原模块功能与状态。
 - **功能隔离**：每个模块拥有独立的页面根、导航栈、状态仓库、数据域与功能集合；模块 A 的模型、服务、页面、路由、设置项不得直接依赖或调用模块 B 的内部实现。新增模块功能只能落在自己的模块目录/命名空间内，不得改动其他模块的行为与数据。
 - **可共享部分**：设计系统（颜色、字体、组件样式）、通用基础能力（网络底层、存储底层、日志、通用工具、依赖库）可以复用，但必须保持无模块业务语义；共享层的改动不能破坏任一模块。
 - **数据隔离**：各模块的持久化数据、缓存、UserDefaults key、数据库表/文件、通知与深链标识按模块命名空间隔离（如带模块前缀），切换模块不能串数据；删除或重置模块数据只影响该模块。
@@ -75,6 +75,7 @@
 
 ## 7. 文档与变更记录
 
-- `.workbuddy/RULES.md`：本规则文件，规则变化时同步更新。
+- `.workbuddy/RULES.md`：本规则文件，规则任何新增/修改都必须同步更新本文件，并同步到当前项目规则中。
 - `.workbuddy/CHANGELOG.md`：项目变动记录（按时间倒序或正序清晰追加即可），每次改动必须新增条目，包含：日期、类型（功能/修复/规则/构建）、改动摘要、关键文件、验证方式与结果、对应提交/构建信息。
 - 构建与脚本助手：`scripts/ci_ipa.py`（等待 `Build IPA` 工作流并下载解压 IPA，凭据取本机 Git Credential Manager）。
+- 仅修改 `.workbuddy/` 规则或文档、不涉及代码与资源时，提交信息加 `[skip ci]`，不触发 GitHub Actions 构建；涉及代码/资源/脚本的改动仍必须执行完整 Build IPA 流程。

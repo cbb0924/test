@@ -2,6 +2,20 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（项目规则同步与路径更新）
+
+- **类型**：规则 / 文档
+- **改动摘要**：
+  1. 将项目规则同步合并到当前项目规则，并将仓库与安卓参考项目路径更新为本机实际路径（`D:\workbudySpace\IPhoneApp\legado-ios-main`、`D:\workbudySpace\IPhoneApp\read---backup-develop`）。
+  2. 明确 App 显示名称保持「阅读」；多模块入口补充搜索框编码等入口也需按需创建、独立隔离并彻底回收的要求。
+  3. 明确后续任何规则新增/修改必须同步更新 `.workbuddy/RULES.md` 与 `.workbuddy/CHANGELOG.md`，并同步到项目规则中。
+  4. 明确仅规则/文档变更不涉及代码与资源时，提交信息加 `[skip ci]`，不触发 GitHub Actions 构建。
+- **关键文件**：
+  - `.workbuddy/RULES.md`
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：仅规则与文档改动，无代码/资源/脚本变化；`git diff --check` 与尾随空格检查干净。
+- **构建记录**：本次不触发 GitHub Actions（提交信息带 `[skip ci]`）。
+
 ## 2026-12-30（修复 JS 引导脚本语法错误导致书源大面积报错）
 
 - **类型**：缺陷修复 / 规则引擎 / 构建门禁

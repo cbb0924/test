@@ -120,6 +120,41 @@ def find_run_by_id(slug: str, token: str, run_id: str) -> dict:
     return curl_json(f"{API}/repos/{slug}/actions/runs/{run_id}", token)
 
 
+def wait_for_other_runs(
+    slug: str, token: str, workflow: str, branch: str, exclude_id, timeout: int
+) -> None:
+    """Wait for other active runs of the workflow before waiting on the target run.
+
+    The workflow uses `cancel-in-progress: false`, so a new build queues behind
+    an active one instead of cancelling it or running in parallel. Waiting here
+    reports the earlier build's progress and guarantees only one build is active.
+    """
+    deadline = time.time() + timeout
+    announced: set[int] = set()
+    while True:
+        query = f"{API}/repos/{slug}/actions/workflows/{workflow}/runs?branch={branch}&per_page=20"
+        runs = curl_json(query, token).get("workflow_runs", [])
+        others = [
+            run for run in runs
+            if run.get("id") != exclude_id
+            and run.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")
+        ]
+        if not others:
+            return
+        for run in others:
+            run_id = run.get("id")
+            if run_id not in announced:
+                announced.add(run_id)
+                print(
+                    f"waiting for active run #{run.get('run_number')} "
+                    f"({run.get('status')}): {run.get('html_url')}",
+                    flush=True,
+                )
+        if time.time() > deadline:
+            raise SystemExit("Timed out waiting for other active builds to finish.")
+        time.sleep(15)
+
+
 def wait_for_run(slug: str, token: str, run: dict, timeout: int) -> dict:
     deadline = time.time() + timeout
     last_status = None
@@ -207,6 +242,8 @@ def main() -> int:
         return 0
 
     if args.wait and run.get("status") != "completed":
+        # 已有任务在打包时先等它结束，避免同时运行两个构建任务。
+        wait_for_other_runs(slug, token, args.workflow, args.branch, run.get("id"), args.timeout)
         run = wait_for_run(slug, token, run, args.timeout)
         print(f"run finished: conclusion={run.get('conclusion')}", flush=True)
 

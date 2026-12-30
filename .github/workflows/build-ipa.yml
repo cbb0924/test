@@ -8,9 +8,10 @@ on:
 permissions:
   contents: read
 
+# 同一分支同时只保留一个打包任务：已有任务在打包时新任务排队等待其结束，不取消也不并行。
 concurrency:
   group: build-ipa-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:

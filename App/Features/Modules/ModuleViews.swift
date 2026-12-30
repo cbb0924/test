@@ -1061,7 +1061,8 @@ struct AppSidebarHost: View {
         size: CGSize, top: CGFloat, bottom: CGFloat, track: CGFloat,
         syncRegions: @escaping (SidebarAnchorSide, Double, Bool) -> Void
     ) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        // 使用全屏坐标系计算位移：本地坐标系会随把手移动而变化，导致拖动反馈回路（把手跟不上手指、来回抖动）。
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { value in
                 if !isDragging {
                     let moved = abs(value.translation.width) + abs(value.translation.height)
@@ -1132,22 +1133,17 @@ private struct SidebarHandleView: View {
         }
         .frame(width: 22, height: 56)
         .background {
+            // 浮层窗口透明背景上的毛玻璃无法模糊主窗口，且拖动时每帧重算模糊会掉帧并产生拖影，改用纯色填充。
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(ReadingTheme.surface)
                 .overlay {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(ReadingTheme.surface.opacity(0.78))
+                        .strokeBorder(ReadingTheme.accent.opacity(isDragging ? 0.6 : 0.28), lineWidth: 0.9)
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(ReadingTheme.accent.opacity(isDragging ? 0.55 : 0.26), lineWidth: 0.9)
-                }
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         }
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .scaleEffect(isDragging ? 1.08 : 1)
-        .opacity(isDragging ? 1 : 0.92)
-        .animation(.easeOut(duration: 0.16), value: isDragging)
+        .scaleEffect(isDragging ? 1.06 : 1)
+        .opacity(isDragging ? 1 : 0.94)
         .accessibilityLabel("侧边功能栏")
     }
 }
@@ -1224,17 +1220,14 @@ private struct AppSidebarPanel: View {
                 .padding(.bottom, 12)
         }
         .background {
+            // 浮层窗口内使用不透明纯色背景，避免毛玻璃在透明窗口上重复离屏渲染造成展开卡顿与重影。
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(ReadingTheme.surface.opacity(0.82))
-                }
+                .fill(ReadingTheme.surface)
                 .overlay {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(ReadingTheme.accent.opacity(0.18), lineWidth: 0.9)
                 }
-                .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
+                .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
         }
         .task { await metrics.run() }
         .accessibilityIdentifier("sidebar.panel")

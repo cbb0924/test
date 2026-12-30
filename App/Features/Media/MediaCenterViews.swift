@@ -7,6 +7,34 @@ import UniformTypeIdentifiers
 import LegadoCore
 #endif
 
+/// 限制图库图片同时解码数量，避免快速滚动时并发解码占满 CPU 导致掉帧。
+private actor MediaImageDecodeGate {
+    static let shared = MediaImageDecodeGate(limit: 2)
+    private var active = 0
+    private let limit: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            active = max(0, active - 1)
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 /// 图库缩略图 / 全屏图片缓存：后台解码 + NSCache，避免在 List 行里同步读盘解码导致滚动卡顿。
 @MainActor
 private final class MediaImageCache {
@@ -20,7 +48,9 @@ private final class MediaImageCache {
     func image(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
         let key = "\(url.path)|\(Int(maxPixelSize))" as NSString
         if let cached = cache.object(forKey: key) { return cached }
-        let result = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        await MediaImageDecodeGate.shared.acquire()
+        let image = try? await Task.detached(priority: .userInitiated) { () throws -> UIImage? in
+            try Task.checkCancellation()
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -33,8 +63,9 @@ private final class MediaImageCache {
             }
             return UIImage(cgImage: cgImage)
         }.value
-        if let result { cache.setObject(result, forKey: key) }
-        return result
+        await MediaImageDecodeGate.shared.release()
+        if let image { cache.setObject(image, forKey: key) }
+        return image
     }
 }
 
@@ -50,7 +81,11 @@ private struct MediaThumbnailView: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Rectangle().fill(ReadingTheme.groupedCanvas)
+                // 未加载完成时显示黑底 + 旋转刷新图标。
+                ZStack {
+                    Color.black
+                    ReadingRefreshIcon(size: 14, color: .white.opacity(0.85))
+                }
             }
         }
         .frame(width: size, height: size)
@@ -970,8 +1005,8 @@ struct MediaImageViewerScreen: View {
                             .resizable()
                             .scaledToFit()
                     } else {
-                        ProgressView()
-                            .tint(.white)
+                        // 未加载完成时显示黑底 + 旋转刷新图标。
+                        ReadingRefreshIcon(size: 28)
                     }
                 } else {
                     Text("图片文件不存在，可能已被清理。")

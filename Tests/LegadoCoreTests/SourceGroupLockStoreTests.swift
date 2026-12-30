@@ -95,6 +95,25 @@ struct SourceGroupLockStoreTests {
         #expect(item.origin == "https://example.com")
     }
 
+    @Test func sourceGroupMappingPersistsAcrossRelaunchForStartupHiding() throws {
+        let defaults = makeDefaults()
+        let store = SourceGroupLockStore(defaults: defaults)
+        try store.setPassword("test-1111", for: "隐藏组")
+        store.updateSourceGroups(["source-a": ["隐藏组"], "source-b": ["公开组"]])
+
+        // 模拟 App 冷启动：书源尚未异步加载时，也要立即把隐藏分组书源判定为隐藏，避免先显示再隐藏的闪屏。
+        let relaunched = SourceGroupLockStore(defaults: defaults)
+        #expect(relaunched.isSourceLocked("source-a"))
+        #expect(!relaunched.isSourceLocked("source-b"))
+
+        // 分组映射变化后 revision 递增，观察者据此刷新列表过滤结果。
+        let before = relaunched.revision
+        relaunched.updateSourceGroups(["source-b": ["隐藏组"]])
+        #expect(relaunched.revision != before)
+        #expect(relaunched.isSourceLocked("source-b"))
+        #expect(!relaunched.isSourceLocked("source-a"))
+    }
+
     @Test func hiddenBookNamesIncludeShelfBooksAndReadRecords() throws {
         let store = SourceGroupLockStore(defaults: makeDefaults())
         store.updateSourceGroups([

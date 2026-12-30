@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import QuartzCore
 
 /// Both layouts save UTF-16 positions in the chapter, independent of visual page order.
 struct ReaderComicView: UIViewRepresentable {
@@ -58,8 +59,12 @@ struct ReaderComicView: UIViewRepresentable {
         private weak var tableZoom: ComicZoomView?
         private weak var pager: UICollectionView?
         private var imageRows: [Int] = []
+        /// 行号 -> 图片序号（0 起），用于纵向模式预取前后图片行。
+        private var imageIndexByRow: [Int: Int] = [:]
         private var pageByRow: [Int] = []
         private var ratios: [Int: CGFloat] = [:]
+        /// 文字行高度缓存（按行号），避免每次行高查询重复做文本排版测量。
+        private var textHeights: [Int: CGFloat] = [:]
         private var restorePosition: Int?
         private var lastJump: Int?
         private struct Progress: Equatable {
@@ -80,6 +85,18 @@ struct ReaderComicView: UIViewRepresentable {
         }
         private var inflight: [String: InflightImage] = [:]
         private var ratioPreloadTask: Task<Void, Never>?
+        /// 解码目标宽度（像素）：按屏幕宽度放大 1.5 倍兼顾清晰度与解码/纹理上传耗时。
+        private let decodeTargetWidth: CGFloat = {
+            let screen = UIScreen.main
+            let pixelWidth = max(screen.bounds.width, screen.bounds.height) * screen.scale
+            return min(2048, max(1080, pixelWidth * 0.8))
+        }()
+        /// 合并同一轮事件循环内的多张图片尺寸更新，避免逐张触发表格重排。
+        private var geometryUpdateScheduled = false
+        private var pendingGeometryRows: Set<Int> = []
+        /// 滚动过程中对连续位置上报做节流，减少 SwiftUI 大视图重算；页码变化和停止滚动时立即上报。
+        private var publishCoalesce: DispatchWorkItem?
+        private var lastPublishTimestamp: CFTimeInterval = 0
 
         init(_ owner: ReaderComicView) {
             self.owner = owner
@@ -99,11 +116,19 @@ struct ReaderComicView: UIViewRepresentable {
             owner = next
             if changed {
                 imageRows = []
+                imageIndexByRow = [:]
                 pageByRow = next.blocks.indices.map { row in
-                    if case .image = next.blocks[row].content { imageRows.append(row) }
+                    if case .image = next.blocks[row].content {
+                        imageIndexByRow[row] = imageRows.count
+                        imageRows.append(row)
+                    }
                     return max(1, imageRows.count)
                 }
                 ratios = [:]
+                pendingGeometryRows.removeAll()
+                geometryUpdateScheduled = false
+                publishCoalesce?.cancel()
+                publishCoalesce = nil
                 if chapterChanged { lastPublished = nil }
                 ratioPreloadTask?.cancel()
                 cancelInflight()
@@ -117,6 +142,7 @@ struct ReaderComicView: UIViewRepresentable {
             lastJump = next.jumpPosition
             if layoutChanged { install(in: viewport) }
             if reload {
+                textHeights = [:]
                 table?.backgroundColor = next.background
                 pager?.backgroundColor = next.background
                 table?.reloadData()
@@ -181,6 +207,8 @@ struct ReaderComicView: UIViewRepresentable {
 
         func stop() {
             stopClock()
+            publishCoalesce?.cancel()
+            publishCoalesce = nil
             ratioPreloadTask?.cancel()
             ratioPreloadTask = nil
             cancelInflight()
@@ -241,10 +269,13 @@ struct ReaderComicView: UIViewRepresentable {
             case .image:
                 return max(100, tableView.bounds.width * (ratios[indexPath.row] ?? 1.4))
             case .text(let text):
+                if let cached = textHeights[indexPath.row] { return cached }
                 let rect = (text as NSString).boundingRect(with: CGSize(width: max(1, tableView.bounds.width - 32), height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading],
                     attributes: [.font: UIFont.systemFont(ofSize: owner.fontSize)], context: nil)
-                return ceil(rect.height) + 24
+                let height = ceil(rect.height) + 24
+                textHeights[indexPath.row] = height
+                return height
             }
         }
 
@@ -287,8 +318,11 @@ struct ReaderComicView: UIViewRepresentable {
             artwork.caption.textColor = owner.foreground
             artwork.caption.font = .systemFont(ofSize: owner.fontSize)
             switch owner.blocks[row].content {
-            case .text(let text): artwork.caption.text = text
+            case .text(let text):
+                artwork.setPageBackground(.reader(owner.background))
+                artwork.caption.text = text
             case .image(let address):
+                artwork.setPageBackground(.image)
                 let page = pageByRow[row]
                 artwork.picture.accessibilityLabel = "漫画第\(page)张"
                 artwork.picture.accessibilityIdentifier = "reader.comic.image.\(page)"
@@ -313,7 +347,9 @@ struct ReaderComicView: UIViewRepresentable {
                 prefetchNeighbors(of: row)
                 return
             }
-            artwork.spinner.startAnimating()
+            // 未加载完成的图片显示黑底 + 旋转刷新图标，图片到达后直接替换。
+            artwork.setLoading(true)
+            prefetchNeighbors(of: row)
             artwork.task = Task { [weak self, weak artwork] in
                 guard let self else { return }
                 do {
@@ -324,10 +360,9 @@ struct ReaderComicView: UIViewRepresentable {
                     guard let artwork, self.owner.chapter.id == chapter.id else { return }
                     artwork.show(image)
                     self.updateSize(image, row: row)
-                    self.prefetchNeighbors(of: row)
                 } catch {
                     guard !Task.isCancelled, let artwork else { return }
-                    artwork.spinner.stopAnimating()
+                    artwork.setLoading(false)
                     artwork.caption.text = "图片加载失败\n\(error.localizedDescription)"
                     artwork.setRetryVisible(true)
                 }
@@ -336,15 +371,15 @@ struct ReaderComicView: UIViewRepresentable {
 
         /// 共享的同页加载任务：可见页与预加载复用同一次读取与解码，避免重复加载。
         private func imageTask(
-            for address: String, key: String, source: BookSource, book: Book, chapter: BookChapter
+            for address: String, key: String, source: BookSource, book: Book, chapter: BookChapter,
+            priority: TaskPriority = .userInitiated
         ) -> InflightImage {
             if let existing = inflight[key] { return existing }
-            let task = Task<UIImage, Error> { [weak self] in
+            let targetWidth = decodeTargetWidth
+            let task = Task<UIImage, Error>(priority: priority) { [weak self] in
                 let data = try await ChapterImageLoader().load(address, source: source, book: book, chapter: chapter)
-                let image = try await Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    return try Self.decodeImage(data)
-                }.value
+                try Task.checkCancellation()
+                let image = try await Self.decodeImage(data, targetWidth: targetWidth)
                 try Task.checkCancellation()
                 self?.store(image, forKey: key)
                 return image
@@ -370,14 +405,53 @@ struct ReaderComicView: UIViewRepresentable {
             images.setObject(image, forKey: key as NSString, cost: max(cost, 1))
         }
 
-        private nonisolated static func decodeImage(_ data: Data) throws -> UIImage {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                  let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 4096,
-                    kCGImageSourceShouldCacheImmediately: true
-                  ] as CFDictionary) else { throw ChapterImageError.emptyImage }
+        /// 限制并发解码并缩小解码尺寸：既保证放大清晰度，又避免超大位图解码与纹理上传拖慢滑动。
+        private nonisolated static func decodeImage(_ data: Data, targetWidth: CGFloat) async throws -> UIImage {
+            await ComicImageDecodeGate.shared.acquire()
+            do {
+                let image = try await Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try Self.decodeSyncImage(data, targetWidth: targetWidth)
+                }.value
+                await ComicImageDecodeGate.shared.release()
+                return image
+            } catch {
+                await ComicImageDecodeGate.shared.release()
+                throw error
+            }
+        }
+
+        private nonisolated static func decodeSyncImage(_ data: Data, targetWidth: CGFloat) throws -> UIImage {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                throw ChapterImageError.emptyImage
+            }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let pixelWidth = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let pixelHeight = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            var scale: CGFloat = 1
+            if pixelWidth > 0, pixelHeight > 0 {
+                let width = CGFloat(pixelWidth)
+                let height = CGFloat(pixelHeight)
+                // 只按目标显示宽度缩放，完整保留长条漫画的清晰度。
+                scale = min(scale, max(targetWidth, 1) / width)
+                // 限制解码后的总像素数，避免超大图片占用过多内存并拖慢纹理上传。
+                let maxPixels: CGFloat = 9_000_000
+                if width * height * scale * scale > maxPixels {
+                    scale = sqrt(maxPixels / (width * height))
+                }
+            }
+            var options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            let longest = max(pixelWidth, pixelHeight)
+            if longest > 0 {
+                options[kCGImageSourceThumbnailMaxPixelSize] = max(1, longest * scale)
+            }
+            guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                throw ChapterImageError.emptyImage
+            }
             return UIImage(cgImage: decoded)
         }
 
@@ -389,9 +463,16 @@ struct ReaderComicView: UIViewRepresentable {
 
         /// 预加载当前页前后的相邻图片，已解码结果写入缓存，滑动翻页时可直接显示。
         private func prefetchNeighbors(of row: Int) {
+            // 快速滑动时限制同时进行的预加载数量，避免占用带宽与解码资源拖慢当前页。
+            guard inflight.count < 6 else { return }
             var targetRows: [Int] = []
             if table != nil {
-                targetRows = [row + 1, row + 2].filter { owner.blocks.indices.contains($0) }
+                guard let ordinal = imageIndexByRow[row] else { return }
+                for offset in [-1, 1, 2] {
+                    let index = ordinal + offset
+                    guard imageRows.indices.contains(index) else { continue }
+                    targetRows.append(imageRows[index])
+                }
             } else if pager != nil {
                 let pageNumber = pageByRow[row]
                 guard pageNumber > 0, pageNumber <= imageRows.count else { return }
@@ -408,7 +489,9 @@ struct ReaderComicView: UIViewRepresentable {
                 guard let address = imageAddress(at: targetRow) else { continue }
                 let key = "\(source.id)|\(chapter.url)|\(address)"
                 if images.object(forKey: key as NSString) != nil || inflight[key] != nil { continue }
-                let task = imageTask(for: address, key: key, source: source, book: book, chapter: chapter).task
+                let task = imageTask(
+                    for: address, key: key, source: source, book: book, chapter: chapter, priority: .utility
+                ).task
                 Task { _ = try? await task.value }
             }
         }
@@ -469,42 +552,49 @@ struct ReaderComicView: UIViewRepresentable {
             return ratios
         }
 
+        /// 只读取图片头部记录的像素尺寸（不解码像素），比生成缩略图快很多。
         private nonisolated static func ratio(ofImageAt url: URL) -> CGFloat? {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 160,
-                kCGImageSourceShouldCacheImmediately: true
-            ]
-            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
                 return nil
             }
-            let width = CGFloat(cgImage.width)
-            return width > 0 ? CGFloat(cgImage.height) / width : nil
+            let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            guard width > 0, height > 0 else { return nil }
+            let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            let rotated = (5...8).contains(orientation)
+            return CGFloat(rotated ? width / height : height / width)
         }
 
         private func updateSize(_ image: UIImage, row: Int) {
             let ratio = image.size.height / max(image.size.width, 1)
-            guard (ratios[row] ?? 1.4) != ratio else { return }
+            guard ratio > 0, abs((ratios[row] ?? 1.4) - ratio) > 0.001 else { return }
             ratios[row] = ratio
-            // Do not update table geometry from cellForRowAt.
-            guard let table else { return }
-            DispatchQueue.main.async { [weak self, weak table] in
-                guard let self, let table, table === self.table else { return }
-                let anchor = table.indexPathsForVisibleRows?.first
-                let offset = anchor.map { table.contentOffset.y - table.rectForRow(at: $0).minY } ?? 0
-                UIView.performWithoutAnimation {
-                    table.beginUpdates()
-                    table.endUpdates()
-                    if let anchor, anchor.row < self.owner.blocks.count, self.restorePosition == nil {
-                        table.contentOffset.y = max(0, min(table.rectForRow(at: anchor).minY + offset,
-                            max(0, table.contentSize.height - table.bounds.height)))
-                    }
+            // 不在 cellForRowAt 内直接更新表格几何，合并到下一轮事件循环统一重排。
+            guard table != nil else { return }
+            pendingGeometryRows.insert(row)
+            guard !geometryUpdateScheduled else { return }
+            geometryUpdateScheduled = true
+            DispatchQueue.main.async { [weak self] in self?.applyPendingGeometryUpdates() }
+        }
+
+        /// 同一轮事件循环里多张图片返回时只做一次表格重排，避免逐张触发布局造成滑动卡顿。
+        private func applyPendingGeometryUpdates() {
+            geometryUpdateScheduled = false
+            pendingGeometryRows.removeAll()
+            guard let table, table === self.table, table.window != nil else { return }
+            let anchor = table.indexPathsForVisibleRows?.first
+            let offset = anchor.map { table.contentOffset.y - table.rectForRow(at: $0).minY } ?? 0
+            UIView.performWithoutAnimation {
+                table.beginUpdates()
+                table.endUpdates()
+                if let anchor, anchor.row < self.owner.blocks.count, self.restorePosition == nil {
+                    table.contentOffset.y = max(0, min(table.rectForRow(at: anchor).minY + offset,
+                        max(0, table.contentSize.height - table.bounds.height)))
                 }
-                self.restore()
-                self.publishPosition()
             }
+            restore()
+            publishPosition()
         }
 
         func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -537,6 +627,7 @@ struct ReaderComicView: UIViewRepresentable {
             }
             content.frame = bounds
             content.layoutIfNeeded()
+            textHeights = [:]
             table?.reloadData()
             restore()
         }
@@ -564,10 +655,21 @@ struct ReaderComicView: UIViewRepresentable {
                 pager.setContentOffset(CGPoint(x: CGFloat(item) * pager.bounds.width, y: 0), animated: false)
                 restorePosition = nil
             } else { return }
-            publishPosition()
+            publishPosition(force: true)
         }
 
-        private func publishPosition() {
+        /// 是否处于用户拖动 / 惯性滑动 / 自动翻页过程中。
+        private var isScrolling: Bool {
+            if displayLink != nil { return true }
+            for scroll in [table, pager].compactMap({ $0 }) {
+                if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
+            }
+            return false
+        }
+
+        /// 上报阅读位置；滚动过程中对连续位置变化节流（页码变化仍立即上报），
+        /// 避免每个滚动帧都触发上层 SwiftUI 大视图重算导致滑动卡顿。
+        private func publishPosition(force: Bool = false) {
             let position: Int
             let page: Int
             if table != nil, let restorePosition, !owner.blocks.isEmpty {
@@ -596,12 +698,37 @@ struct ReaderComicView: UIViewRepresentable {
             } else { return }
             let values = Progress(position: position, page: page, count: imageRows.count)
             guard lastPublished != values else { return }
+            let pageChanged = lastPublished?.page != values.page || lastPublished?.count != values.count
+            let now = CACurrentMediaTime()
+            if !force, isScrolling, !pageChanged, now - lastPublishTimestamp < 0.2 {
+                scheduleCoalescedPublish(after: 0.2 - (now - lastPublishTimestamp))
+                return
+            }
+            publishCoalesce?.cancel()
+            publishCoalesce = nil
+            emitPosition(values, at: now)
+        }
+
+        private func emitPosition(_ values: Progress, at timestamp: CFTimeInterval) {
+            lastPublishTimestamp = timestamp
             lastPublished = values
             let chapter = owner.chapter.id
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.owner.chapter.id == chapter, self.lastPublished == values else { return }
-                self.owner.onPosition(position, page, values.count)
+                self.owner.onPosition(values.position, values.page, values.count)
             }
+        }
+
+        private func scheduleCoalescedPublish(after delay: TimeInterval) {
+            publishCoalesce?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.publishCoalesce = nil
+                guard self.restorePosition == nil else { return }
+                self.publishPosition(force: true)
+            }
+            publishCoalesce = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, 0.02), execute: work)
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -615,6 +742,7 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if restorePosition == nil { publishPosition(force: true) }
             guard scrollView === pager, let start = dragStart else { return }
             dragStart = nil
             let x = scrollView.contentOffset.x
@@ -623,6 +751,14 @@ struct ReaderComicView: UIViewRepresentable {
             if (start <= 1 && x < -24) || (start >= end - 1 && x > end + 24) {
                 owner.onChapter(owner.mode.horizontalStep(forSwipeDirection: x < 0 ? 1 : -1))
             }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            if restorePosition == nil { publishPosition(force: true) }
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            if restorePosition == nil { publishPosition(force: true) }
         }
 
         private func turn(_ direction: Int) {
@@ -674,7 +810,7 @@ struct ReaderComicView: UIViewRepresentable {
             let seconds = max(1, owner.secondsPerScreen)
             if let table, table.bounds.height > 0, table.window != nil {
                 let visible = table.visibleCells.compactMap { ($0 as? ComicRowCell)?.artwork }
-                guard !visible.isEmpty, !visible.contains(where: { $0.spinner.isAnimating }) else { return }
+                guard !visible.isEmpty, !visible.contains(where: { $0.isLoading }) else { return }
                 if visible.contains(where: { !$0.retry.isHidden }) { pause(); return }
                 elapsed += delta
                 let bottom = max(0, table.contentSize.height - table.bounds.height)
@@ -689,7 +825,7 @@ struct ReaderComicView: UIViewRepresentable {
                 remainder = target - table.contentOffset.y
             } else if let pager, pager.window != nil, let item = currentItem,
                       let cell = pager.cellForItem(at: IndexPath(item: item, section: 0)) as? ComicPageCell {
-                guard !cell.artwork.spinner.isAnimating else { return }
+                guard !cell.artwork.isLoading else { return }
                 if !cell.artwork.retry.isHidden { pause(); return }
                 elapsed += delta
                 if elapsed >= seconds { turn(1) }
@@ -814,16 +950,52 @@ private final class ComicPageCell: UICollectionViewCell {
     }
 }
 
+/// 限制同时解码的图片数量，避免快速滑动时并发解码占满 CPU 导致滚动掉帧。
+private actor ComicImageDecodeGate {
+    static let shared = ComicImageDecodeGate(limit: 2)
+    private var active = 0
+    private let limit: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            active = max(0, active - 1)
+        } else {
+            // 直接把名额交给下一个等待者，active 保持不变。
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 private final class ComicArtwork: UIView {
+    enum PageBackground {
+        case image
+        case reader(UIColor)
+    }
+
     weak var rowCell: UITableViewCell?
     let picture = UIImageView()
     let caption = UILabel()
-    let spinner = UIActivityIndicatorView(style: .medium)
+    let loadingIcon = UIImageView()
     let retry = UIButton(type: .system)
     var task: Task<Void, Never>?
     var onRetry: (() -> Void)?
     var retryIdentifier: String?
-    private var notes: UITextView?
+    /// 是否正在加载图片（黑底 + 旋转刷新图标）。
+    private(set) var isLoading = false
+    private let notesView = UITextView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -831,34 +1003,70 @@ private final class ComicArtwork: UIView {
         picture.isAccessibilityElement = true
         caption.numberOfLines = 0
         caption.textAlignment = .center
+        let symbol = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        loadingIcon.image = UIImage(systemName: "arrow.clockwise", withConfiguration: symbol)
+        loadingIcon.tintColor = UIColor.white.withAlphaComponent(0.88)
+        loadingIcon.contentMode = .center
+        loadingIcon.isHidden = true
+        loadingIcon.isUserInteractionEnabled = false
+        notesView.isEditable = false
+        notesView.isSelectable = false
+        notesView.isScrollEnabled = false
+        notesView.isUserInteractionEnabled = false
+        notesView.backgroundColor = .clear
+        notesView.textContainerInset = .zero
+        notesView.textContainer.lineFragmentPadding = 0
+        notesView.isHidden = true
         retry.setTitle("重试图片", for: .normal)
         retry.addTarget(self, action: #selector(retryImage), for: .touchUpInside)
-        for view in [picture, caption, spinner, retry] { addSubview(view) }
+        for view in [picture, caption, notesView, loadingIcon, retry] { addSubview(view) }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let noteHeight = min(bounds.height / 4, notes?.sizeThatFits(bounds.size).height ?? 0)
-        notes?.frame = CGRect(x: 0, y: bounds.height - noteHeight, width: bounds.width, height: noteHeight)
+        let noteHeight = notesView.isHidden
+            ? 0
+            : min(bounds.height / 4, notesView.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
+        notesView.frame = CGRect(x: 0, y: bounds.height - noteHeight, width: bounds.width, height: noteHeight)
         let area = CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height - noteHeight)
         picture.frame = area
         caption.frame = area.insetBy(dx: 16, dy: 12)
-        spinner.center = CGPoint(x: area.midX, y: area.midY)
+        loadingIcon.frame = CGRect(x: area.midX - 14, y: area.midY - 14, width: 28, height: 28)
         retry.frame = CGRect(x: 20, y: max(0, area.height - 56), width: max(0, area.width - 40), height: 44)
     }
 
+    /// 图片页使用纯黑底色（未加载时显示黑底 + 刷新图标），文字页沿用阅读背景色。
+    func setPageBackground(_ style: PageBackground) {
+        switch style {
+        case .image: backgroundColor = .black
+        case .reader(let color): backgroundColor = color
+        }
+    }
+
+    func setLoading(_ loading: Bool) {
+        isLoading = loading
+        loadingIcon.isHidden = !loading
+        if loading {
+            guard loadingIcon.layer.animation(forKey: "comic.loading.spin") == nil else { return }
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = CGFloat.pi * 2
+            spin.duration = 1.0
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            loadingIcon.layer.add(spin, forKey: "comic.loading.spin")
+        } else {
+            loadingIcon.layer.removeAnimation(forKey: "comic.loading.spin")
+        }
+    }
+
     func setNotes(_ text: String) {
-        let view = UITextView()
-        view.isEditable = false
-        view.isSelectable = false
-        view.font = caption.font
-        view.textColor = caption.textColor
-        view.backgroundColor = .clear
-        view.text = text
-        notes = view
-        addSubview(view)
+        notesView.font = caption.font
+        notesView.textColor = caption.textColor
+        notesView.text = text
+        notesView.isHidden = text.isEmpty
         setNeedsLayout()
     }
 
@@ -869,10 +1077,10 @@ private final class ComicArtwork: UIView {
         picture.image = nil
         picture.isHidden = true
         caption.text = nil
-        notes?.removeFromSuperview()
-        notes = nil
+        notesView.text = nil
+        notesView.isHidden = true
         setRetryVisible(false)
-        spinner.stopAnimating()
+        setLoading(false)
         setNeedsLayout()
     }
 
@@ -885,7 +1093,7 @@ private final class ComicArtwork: UIView {
         picture.isHidden = false
         caption.text = nil
         setRetryVisible(false)
-        spinner.stopAnimating()
+        setLoading(false)
     }
 
     func setRetryVisible(_ visible: Bool) {

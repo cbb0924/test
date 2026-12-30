@@ -29,6 +29,8 @@ public final class SourceGroupLockStore: ObservableObject {
     public static let minimumPasswordLength = SourceGroupLockPolicy.minimumPasswordLength
 
     private static let storageKey = "source.groupLocks.v1"
+    /// 书源 -> 分组映射单独持久化，App 启动时无需等待书源异步加载即可正确隐藏分组内容，避免闪现。
+    private static let mappingKey = "source.groupMapping.v1"
 
     private let defaults: UserDefaults
     /// 分组名 -> "salt$hash"
@@ -47,6 +49,10 @@ public final class SourceGroupLockStore: ObservableObject {
             credentials = stored
         } else {
             credentials = [:]
+        }
+        if let data = defaults.data(forKey: Self.mappingKey),
+           let stored = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            sourceGroups = stored
         }
     }
 
@@ -135,10 +141,15 @@ public final class SourceGroupLockStore: ObservableObject {
 
     // MARK: - 书源映射
 
-    /// 同步书源所属分组，供书架、阅读记录与媒体列表判断内容是否属于隐藏分组。
+    /// 同步书源所属分组，供书架、阅读记录与媒体列表判断内容是否属于隐藏分组；同时写入磁盘供下次启动立即生效。
     public func updateSourceGroups(_ mapping: [String: [String]]) {
         guard sourceGroups != mapping else { return }
         sourceGroups = mapping
+        if let data = try? JSONEncoder().encode(mapping) {
+            defaults.set(data, forKey: Self.mappingKey)
+        }
+        // 映射变化后通知观察者刷新隐藏过滤结果（书源导入、分组变更等）。
+        revision &+= 1
     }
 
     public func sourceGroups(forSourceID sourceID: String) -> [String] {

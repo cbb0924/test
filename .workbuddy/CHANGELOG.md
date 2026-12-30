@@ -2,6 +2,24 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（侧边栏拖动手势与性能修复 + 漫画/图库滑动流畅化与黑底刷新占位 + 冷启动隐藏分组零闪现 + 构建任务排队）
+
+- **类型**：修复 / 性能优化
+- **改动摘要**：
+  1. 侧边栏拖动不跟随、重影卡顿修复（`App/Features/Modules/ModuleViews.swift`）：把手上次改动将手势挂在 `.position` 之前的视图上，`DragGesture` 默认本地坐标系随把手移动，位移与视图位置形成反馈回路（把手只移动约一半距离并来回抖动）；改为 `DragGesture(minimumDistance: 0, coordinateSpace: .global)` 使用固定屏幕坐标系计算位移，拖动严格跟手。同时去掉透明浮层窗口内的 `.ultraThinMaterial` 毛玻璃与移动阴影（透明窗口上的毛玻璃无法模糊主窗口，且每帧离屏重算模糊会掉帧并留下拖影），把手与面板改用不透明纯色背景，把手去掉拖拽时逐帧动画。
+  2. 漫画 / 图库滑动卡顿优化（`App/Features/Reader/ReaderComicView.swift`、`App/Features/Media/MediaCenterViews.swift`）：图片解码改按目标显示宽度缩放（约屏幕像素宽 1.4 倍）并限制总像素数，取消 4096 固定上限避免超大位图解码与纹理上传卡顿；新增解码并发闸门（漫画与图库各自最多同时解码 2 张），可见页 `userInitiated`、预加载 `utility` 低优先级，预加载总数超过 6 个时暂停新的预取；离线/缓存图片宽高比预读改为只读图片头部像素信息，不再逐张生成缩略图；纵向模式按图片序号预取前一张、后两张（修复中间夹文字段落时无法预取到下一张图的问题）；同一轮事件循环内多张图片返回时合并为一次表格行高重排，文字行高度缓存；滚动过程中对连续阅读位置上报节流（5Hz），页码变化与滚动停止时立即上报，减少上层 SwiftUI 大视图重算。
+  3. 未加载图片占位统一为「黑底 + 旋转刷新图标」：漫画页在图片未到达时显示纯黑背景与旋转 `arrow.clockwise` 图标（`ComicArtwork` 旋转动画），图片到达后直接替换，不再使用 `UIActivityIndicatorView`；图库缩略图与全屏图片查看同步改为黑底 + 旋转刷新图标（`DesignSystem.swift` 新增通用 `ReadingRefreshIcon`），并清理空白占位。
+  4. 冷启动隐藏分组零闪现（`Sources/LegadoCore/Domain/SourceGroupLockStore.swift`）：书源到分组的映射持久化到 `UserDefaults`（`source.groupMapping.v1`），启动时同步读取，书源列表异步加载完成前也能立即判断隐藏分组书源，书架、阅读记录、媒体库不再先显示全部再隐藏；映射变化时递增 `revision` 通知观察者刷新（书源导入、分组调整后立即生效）。
+  5. 构建任务排队（`.github/workflows/build-ipa.yml`、`scripts/ci_ipa.py`）：`concurrency` 改为 `cancel-in-progress: false`，同一分支已有打包任务时新任务排队等待其结束，不再取消旧任务或并行运行两个打包任务；`ci_ipa.py --wait` 在等待目标 run 前先等待同工作流其他进行中任务结束并打印进度，避免重复触发或相互影响。
+  6. 新增单测：`sourceGroupMappingPersistsAcrossRelaunchForStartupHiding`（分组映射冷启动持久化与变更通知）。
+- **关键文件**：
+  - `App/Features/Modules/ModuleViews.swift`、`App/Features/Reader/ReaderComicView.swift`、`App/Features/Media/MediaCenterViews.swift`、`App/DesignSystem.swift`
+  - `Sources/LegadoCore/Domain/SourceGroupLockStore.swift`
+  - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`
+  - `.github/workflows/build-ipa.yml`、`scripts/ci_ipa.py`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`scripts/ci_ipa.py` 通过 `py_compile`；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与真机交互/流畅度以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-31（隐藏分组过滤补齐阅读记录 / 统计 / 搜索 + 侧边栏交互修复 + 按钮整块可点规则）
 
 - **类型**：修复 / 体验优化 / 规则

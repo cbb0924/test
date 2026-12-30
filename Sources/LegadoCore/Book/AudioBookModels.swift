@@ -411,6 +411,43 @@ public struct LRCLyricParser: Sendable {
     }
 }
 
+/// 一条已缓存的音频记录；用于「整书离线」页统一展示与导出。
+public struct AudioCacheEntry: Codable, Hashable, Identifiable, Sendable {
+    /// 缓存目录名（缓存键的 SHA256 摘要）。
+    public let id: String
+    /// 原始缓存键（书 URL|章节 URL）；旧版未索引目录与摘要相同。
+    public let key: String
+    public var title: String
+    public var bookName: String
+    public var chapterTitle: String
+    public var byteCount: Int64
+    public var fileCount: Int
+    public var createdAt: TimeInterval
+
+    public var displayTitle: String {
+        if !title.isEmpty { return title }
+        if !chapterTitle.isEmpty { return chapterTitle }
+        return bookName.isEmpty ? "音频缓存" : bookName
+    }
+
+    public var displaySubtitle: String {
+        if !bookName.isEmpty, bookName != displayTitle { return bookName }
+        return "\(fileCount) 个音频文件"
+    }
+
+    public init(id: String, key: String, title: String = "", bookName: String = "", chapterTitle: String = "",
+                byteCount: Int64 = 0, fileCount: Int = 0, createdAt: TimeInterval = 0) {
+        self.id = id
+        self.key = key
+        self.title = title
+        self.bookName = bookName
+        self.chapterTitle = chapterTitle
+        self.byteCount = byteCount
+        self.fileCount = fileCount
+        self.createdAt = createdAt
+    }
+}
+
 /// 将当前音乐/听书章节的音频流缓存到本地，供播放页离线复用；缓存按书籍与章节地址区分。
 @MainActor
 public final class AudioTrackCache {
@@ -434,6 +471,9 @@ public final class AudioTrackCache {
 
     private let baseDirectory: URL
     private let transport: any StreamingHTTPTransport
+    private var indexEntries: [AudioCacheEntry]?
+
+    private var indexFile: URL { baseDirectory.appendingPathComponent("index.json") }
 
     public init(
         directory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -446,7 +486,11 @@ public final class AudioTrackCache {
     }
 
     public func cachedStreams(forKey key: String) -> [AudioStreamRequest]? {
-        let directory = cacheDirectory(forKey: key)
+        cachedStreams(inDirectory: cacheDirectory(forKey: key))
+    }
+
+    /// 按缓存目录名读取音频流，供旧版未索引目录直接播放。
+    public func cachedStreams(inDirectory directory: URL) -> [AudioStreamRequest]? {
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
@@ -463,12 +507,101 @@ public final class AudioTrackCache {
     }
 
     public func remove(forKey key: String) {
+        let id = Self.digest(key)
         try? FileManager.default.removeItem(at: cacheDirectory(forKey: key))
+        if var index = indexEntries ?? loadIndexIfNeeded() {
+            index.removeAll { $0.id == id }
+            saveIndex(index)
+        }
+    }
+
+    /// 删除指定缓存目录（用于「整书离线」页移除单条音频缓存）。
+    public func remove(entryID: String) {
+        let safe = entryID.replacingOccurrences(of: "/", with: "")
+        guard !safe.isEmpty, !safe.contains("..") else { return }
+        try? FileManager.default.removeItem(at: baseDirectory.appendingPathComponent(safe, isDirectory: true))
+        var index = loadIndexIfNeeded()
+        index.removeAll { $0.id == safe }
+        saveIndex(index)
+    }
+
+    /// 列出所有已缓存的音频记录，按时间倒序；同时兼容没有索引文件的旧缓存目录。
+    public func entries() -> [AudioCacheEntry] {
+        let manager = FileManager.default
+        let index = loadIndexIfNeeded()
+        let directories = (try? manager.contentsOfDirectory(
+            at: baseDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        var result: [AudioCacheEntry] = []
+        for directory in directories {
+            let name = directory.lastPathComponent
+            guard !name.hasPrefix("staging-"), !name.hasPrefix("."),
+                  (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let sizes = ((try? manager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []).compactMap { url -> Int64? in
+                let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values?.isRegularFile == true else { return nil }
+                return Int64(values?.fileSize ?? 0)
+            }
+            guard !sizes.isEmpty else { continue }
+            var entry = index.first { $0.id == name }
+                ?? AudioCacheEntry(id: name, key: name, title: "音频缓存")
+            entry.byteCount = sizes.reduce(0, +)
+            entry.fileCount = sizes.count
+            result.append(entry)
+        }
+        return result.sorted {
+            if $0.createdAt != $1.createdAt { return $0.createdAt > $1.createdAt }
+            return $0.id < $1.id
+        }
+    }
+
+    public func totalBytes() -> Int64 {
+        entries().reduce(0) { $0 + $1.byteCount }
+    }
+
+    /// 按缓存键查找已索引条目（用于导出或播放歌单中的已缓存曲目）。
+    public func entry(forKey key: String) -> AudioCacheEntry? {
+        let digest = Self.digest(key)
+        return entries().first { $0.key == key || $0.id == digest }
+    }
+
+    /// 将一条音频缓存打包为 ZIP，供系统分享或存储到文件。
+    public func exportURL(for entry: AudioCacheEntry) throws -> URL {
+        let directory = baseDirectory.appendingPathComponent(entry.id, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: directory.path) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "缓存文件不存在，可能已被清理。"])
+        }
+        return try MediaArchive.zipDirectory(directory, title: entry.displayTitle)
+    }
+
+    private func loadIndexIfNeeded() -> [AudioCacheEntry] {
+        if let indexEntries { return indexEntries }
+        let decoded = (try? Data(contentsOf: indexFile))
+            .flatMap { try? JSONDecoder().decode([AudioCacheEntry].self, from: $0) } ?? []
+        indexEntries = decoded
+        return decoded
+    }
+
+    private func saveIndex(_ entries: [AudioCacheEntry]) {
+        indexEntries = entries
+        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(entries) {
+            try? data.write(to: indexFile, options: .atomic)
+        }
     }
 
     public func store(
         streams: [AudioStreamRequest],
         forKey key: String,
+        title: String = "",
+        bookName: String = "",
+        chapterTitle: String = "",
         onProgress: @escaping @MainActor (Double) -> Void
     ) async throws -> [AudioStreamRequest] {
         guard !streams.isEmpty else { throw CacheError.emptyStreams }
@@ -546,6 +679,18 @@ public final class AudioTrackCache {
             try fileManager.removeItem(at: destination)
         }
         try fileManager.moveItem(at: staging, to: destination)
+        // 记录缓存索引，供「整书离线」页展示标题、体积并导出。
+        let digest = Self.digest(key)
+        let files = (try? fileManager.contentsOfDirectory(at: destination, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let byteCount = files.reduce(Int64(0)) { total, url in
+            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        var index = loadIndexIfNeeded()
+        index.removeAll { $0.id == digest }
+        index.append(AudioCacheEntry(id: digest, key: key, title: title.isEmpty ? chapterTitle : title,
+                                     bookName: bookName, chapterTitle: chapterTitle, byteCount: byteCount,
+                                     fileCount: files.count, createdAt: Date().timeIntervalSince1970))
+        saveIndex(index)
         onProgress(1)
         return cachedStreams(forKey: key) ?? []
     }

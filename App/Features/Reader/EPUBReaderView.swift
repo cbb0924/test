@@ -452,6 +452,7 @@ struct EPUBReaderView: View {
     @State private var switchingToText = false
     @State private var textPositionTask: Task<Void, Never>?
     @State private var collapsedTOCEntries: Set<Int> = []
+    @State private var tocScrollBar = DraggableScrollBarModel()
     @State private var sliderProgress = 0.0
     @State private var previewProgress: Double?
     @State private var saveTask: Task<Void, Never>?
@@ -886,41 +887,48 @@ struct EPUBReaderView: View {
 
     private var tocSheet: some View {
         ReadingNavigationStack {
-            List(model.visibleTableOfContents(collapsing: collapsedTOCEntries)) { entry in
-                let title = entry.link.title ?? "未命名章节"
-                let collapsed = collapsedTOCEntries.contains(entry.id)
-                let hasChildren = !entry.link.children.isEmpty
-                HStack(spacing: 4) {
-                    Button {
-                        let href = entry.link.href.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if hasChildren && (href.isEmpty || href == "#") {
-                            toggleTOCEntry(entry.id)
-                        } else {
-                            showsTOC = false
-                            Task { await model.go(to: entry.link) }
+            ScrollView(showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.visibleTableOfContents(collapsing: collapsedTOCEntries)) { entry in
+                        let title = entry.link.title ?? "未命名章节"
+                        let collapsed = collapsedTOCEntries.contains(entry.id)
+                        let hasChildren = !entry.link.children.isEmpty
+                        HStack(spacing: 4) {
+                            Button {
+                                let href = entry.link.href.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if hasChildren && (href.isEmpty || href == "#") {
+                                    toggleTOCEntry(entry.id)
+                                } else {
+                                    showsTOC = false
+                                    Task { await model.go(to: entry.link) }
+                                }
+                            } label: {
+                                Text(title)
+                                    .fontWeight(hasChildren ? .semibold : .regular)
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            if hasChildren {
+                                Button {
+                                    toggleTOCEntry(entry.id)
+                                } label: {
+                                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                        .font(.caption.weight(.semibold))
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("\(collapsed ? "展开" : "折叠")\(title)")
+                            }
                         }
-                    } label: {
-                        Text(title)
-                            .fontWeight(hasChildren ? .semibold : .regular)
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    if hasChildren {
-                        Button {
-                            toggleTOCEntry(entry.id)
-                        } label: {
-                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                                .font(.caption.weight(.semibold))
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("\(collapsed ? "展开" : "折叠")\(title)")
+                        .buttonStyle(.borderless)
+                        .padding(.leading, CGFloat(min(entry.depth, 8)) * 16 + 16)
+                        .padding(.trailing, 16)
                     }
                 }
-                .buttonStyle(.borderless)
-                .padding(.leading, CGFloat(min(entry.depth, 8)) * 16)
+                .readingScrollBarResolver(tocScrollBar)
             }
+            .readingDraggableScrollBar(tocScrollBar)
             .navigationTitle("目录").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { showsTOC = false } } }
         }

@@ -630,7 +630,13 @@ private struct ExploreSourceView: View {
             ForEach(Array(model.sections.enumerated()), id: \.offset) { _, section in
                 menuSection(section)
             }
-        case .idle, .loading:
+        case .idle:
+            // 刷新被取消或异常回到 idle 时自动重试，避免永久停在「正在加载…」。
+            ProgressView("正在加载…")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 80)
+                .task { await model.load() }
+        case .loading:
             ProgressView("正在加载…")
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 80)

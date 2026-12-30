@@ -18,7 +18,6 @@ struct BookDetailView: View {
     @State private var opening: Task<Void, Never>?
     @State private var saveErrorMessage: String?
     @State private var selectedGroupIDs: Set<Int64> = []
-    @State private var scrollBar = DraggableScrollBarModel()
 
     init(searchBook: SearchBook, source: BookSource) {
         _model = StateObject(wrappedValue: BookDetailViewModel(searchBook: searchBook, source: source))
@@ -34,7 +33,7 @@ struct BookDetailView: View {
 
     var body: some View {
         let shelfBook = library.books.first { $0.bookUrl == model.book.bookUrl }
-        ScrollView(showsIndicators: false) {
+        ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 hero
                 Divider()
@@ -55,9 +54,7 @@ struct BookDetailView: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 30)
-            .readingScrollBarResolver(scrollBar)
         }
-        .readingDraggableScrollBar(scrollBar)
         .background(ReadingTheme.canvas)
         .navigationTitle("书籍详情")
         .navigationBarTitleDisplayMode(.inline)
@@ -592,18 +589,32 @@ struct BookDetailChapterList<ChapterRow: View>: View {
     let progress: Book?
     let chapterRow: (BookChapter, String, Int) -> ChapterRow
     @State private var loaded: (input: DirectoryInput, directory: ReaderChapterDirectory)?
+    @State private var scrollBar = DraggableScrollBarModel()
 
     var body: some View {
         let input = DirectoryInput(chapters: chapters, mode: chineseConverterType)
         // Keep active NavigationLinks mounted while a new display mode is being prepared.
         let directory = loaded?.input.chapters == chapters ? loaded?.directory : nil
-        List(directory?.rows(matching: search, descending: descending) ?? []) { row in
-            if let number = row.number {
-                chapterRow(chapters[row.id], row.title, number)
-            } else {
-                Text(row.title).font(.headline).foregroundStyle(ReadingTheme.accent)
+        let rows = directory?.rows(matching: search, descending: descending) ?? []
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(rows) { row in
+                    if let number = row.number {
+                        chapterRow(chapters[row.id], row.title, number)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    } else {
+                        Text(row.title).font(.headline).foregroundStyle(ReadingTheme.accent)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                    }
+                    Divider().padding(.leading, 16)
+                }
             }
+            .readingScrollBarResolver(scrollBar)
         }
+        .readingDraggableScrollBar(scrollBar)
         .overlay { if directory == nil { ProgressView("正在读取目录…") } }
         .task(id: input) {
             guard loaded?.input != input else { return }

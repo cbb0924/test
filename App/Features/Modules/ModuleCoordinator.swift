@@ -54,6 +54,9 @@ private struct ReaderModuleLifecycle: AppModuleLifecycle {
     func deactivate() {
         ListeningSessionManager.shared.stopSession()
         BackgroundMediaHub.shared.stopAll()
+        MediaQueuePlaybackCenter.stopAll()
+        // 停止视频缓存使用的本地回环 HTTP 服务，避免切换模块后仍在后台监听。
+        Task { await VideoCacheStore.shared.stopServer() }
     }
 }
 

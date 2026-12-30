@@ -274,9 +274,13 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
         cacheTask?.cancel()
         cacheState = .downloading(0)
         let streams = current.streams
+        let bookName = reader.book.name
         cacheTask = Task { [weak self] in
             do {
-                _ = try await AudioTrackCache.shared.store(streams: streams, forKey: key) { [weak self] progress in
+                _ = try await AudioTrackCache.shared.store(
+                    streams: streams, forKey: key, title: current.title,
+                    bookName: bookName, chapterTitle: current.title
+                ) { [weak self] progress in
                     guard let self, self.cacheKey == key else { return }
                     self.cacheState = .downloading(min(max(progress, 0), 1))
                 }
@@ -306,6 +310,22 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
         cacheTask = nil
         AudioTrackCache.shared.remove(forKey: key)
         cacheState = .none
+    }
+
+    /// 把当前播放的章节加入音乐歌单文件夹，供歌单跨书循环或列表播放。
+    func addCurrentToPlaylist(folderID: String) throws {
+        guard let chapter = reader.currentChapter else { return }
+        let book = reader.book
+        _ = try MediaLibraryStore.shared.addItem(
+            kind: .music, folderID: folderID,
+            title: chapter.title.isEmpty ? book.name : chapter.title,
+            subtitle: book.name,
+            identity: "\(book.bookUrl)|\(chapter.url)",
+            bookURL: book.bookUrl, bookName: book.name,
+            origin: book.origin == "local" ? nil : book.origin,
+            chapterIndex: reader.currentIndex, chapterURL: chapter.url,
+            chapterTitle: chapter.title, cacheKey: cacheKey
+        )
     }
 
     func updateSettings(_ change: (inout BookReadConfig) -> Void) {
@@ -446,14 +466,16 @@ private struct AudioPlayerPage: View {
     @State private var scrubTime: Double?
     @State private var panel = Panel.cover
     @State private var confirmation: AudioConfirmation?
+    @State private var showsPlaylists = false
 
     private enum Sheet: Identifiable {
-        case chapters, credits, sources(Book)
+        case chapters, credits, sources(Book), playlists
         var id: String {
             switch self {
             case .chapters: "chapters"
             case .credits: "credits"
             case .sources: "sources"
+            case .playlists: "playlists"
             }
         }
     }
@@ -512,6 +534,9 @@ private struct AudioPlayerPage: View {
         .tint(ReadingTheme.accent)
         .onChange(of: reader.chapterLoadGeneration) { _ in scrubTime = nil }
         .sheet(item: $sheet) { sheetContent($0) }
+        .fullScreenCover(isPresented: $showsPlaylists) {
+            ReadingNavigationStack { MediaMusicView() }
+        }
         .confirmationDialog(confirmation == .removeCache ? "删除当前音频缓存？" : "清空本章缓存并重新加载音频？",
                             isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                             titleVisibility: .visible) {
@@ -547,6 +572,9 @@ private struct AudioPlayerPage: View {
             .lineLimit(1)
             .frame(maxWidth: .infinity)
             Menu {
+                Button("加入歌单", systemImage: "text.badge.plus") { sheet = .playlists }
+                Button("我的歌单", systemImage: "music.note.list") { showsPlaylists = true }
+                Divider()
                 Button("换源", systemImage: "arrow.triangle.2.circlepath") { showSources() }
                 Button("刷新本章", systemImage: "arrow.clockwise") { session.reload() }
                 Button("跳过片头片尾", systemImage: "scissors") { sheet = .credits }
@@ -588,6 +616,10 @@ private struct AudioPlayerPage: View {
                     $0.openCredits = start
                     $0.closeCredits = end
                 }
+            }
+        case .playlists:
+            AddToPlaylistSheet(kind: .music, title: session.chapter?.title ?? reader.title) { folder in
+                try session.addCurrentToPlaylist(folderID: folder.id)
             }
         }
     }

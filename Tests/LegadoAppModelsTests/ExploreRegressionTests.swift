@@ -240,6 +240,28 @@ struct ExploreRegressionTests {
         #expect(model.books.map(\.name) == ["b-first", "b-second"])
     }
 
+    @Test func cancelledRefreshCallerStillCompletesReloadInsteadOfStayingLoading() async throws {
+        let transport = ControlledExploreTransport()
+        defer { Task { await transport.cancelAll() } }
+        let model = model(transport)
+        let initial = Task { await model.load() }
+        try await waitUntil { await transport.count == 1 }
+        try await transport.succeed(0, name: "首本")
+        await initial.value
+        #expect(model.state == .ready)
+
+        // 模拟下拉刷新：SwiftUI 收回刷新控件时取消调用方任务，模型仍应完成刷新而不是卡在加载中。
+        let refresh = Task { await model.reload() }
+        try await waitUntil { await transport.count == 2 }
+        refresh.cancel()
+        try await Task.sleep(for: .milliseconds(30))
+        try await transport.succeed(1, name: "刷新后")
+        await refresh.value
+        try await waitUntil { model.state == .ready }
+        #expect(model.books.map(\.name) == ["刷新后"])
+        #expect(model.state != .idle)
+    }
+
     private func kind(_ name: String) -> ExploreKind {
         .init(title: name, url: "/\(name)?page={{page}}")
     }

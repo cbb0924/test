@@ -39,7 +39,7 @@ let package = Package(
             dependencies: ["LegadoCore"],
             path: "App/Features",
             exclude: [
-                "Explore/ExploreView.swift", "TTS", "Settings",
+                "Explore/ExploreView.swift", "TTS", "Settings", "Media",
                 "Activity/CacheManagementView.swift", "Activity/FileManagementView.swift", "Activity/ReadingCopySheet.swift", "Activity/ReadingHistoryView.swift", "Activity/ReadingStatisticsView.swift",
                 "RSS/RSSAddBookView.swift", "RSS/RSSSourceDebugView.swift", "RSS/RSSSourceEditorView.swift", "RSS/RSSViews.swift", "RSS/RSSWebReaderView.swift", "RSS/RSSVideoPlayerView.swift",
                 "Sources/SourceManagementView.swift", "Sources/SourceDebugView.swift", "Sources/SourceLoginView.swift", "Sources/SourceEditorView.swift",

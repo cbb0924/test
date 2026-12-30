@@ -1033,33 +1033,45 @@ struct ReaderTableOfContents: View {
     let onSelect: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var scrollBar = DraggableScrollBarModel()
 
     var body: some View {
         ReadingNavigationStack {
             ScrollViewReader { proxy in
                 let entries = hierarchy?.rows(matching: search, descending: descending, collapsed: collapsed)
                 let rows = entries == nil ? directory.rows(matching: search, descending: descending) : []
-                List {
-                    Section {
-                        if let entries {
-                            ForEach(entries) { entry in
-                                hierarchyRow(entry).id(entry.id)
-                            }
-                        } else {
-                            ForEach(rows) { row in
-                                chapterRow(row).id(row.id)
-                            }
-                        }
-                    } header: {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text(bookTitle).lineLimit(1)
                             Spacer()
                             Text("共 \(directory.readableIndices.count) 章")
                         }
-                        .textCase(nil)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 6)
+                        if let entries {
+                            ForEach(entries) { entry in
+                                hierarchyRow(entry)
+                                    .id(entry.id)
+                                    .padding(.horizontal, 16)
+                                    .background(rowBackground(for: entry.chapter?.id))
+                            }
+                        } else {
+                            ForEach(rows) { row in
+                                chapterRow(row)
+                                    .id(row.id)
+                                    .padding(.horizontal, 16)
+                                    .background(rowBackground(for: row.id))
+                            }
+                        }
                     }
+                    .padding(.bottom, 24)
+                    .readingScrollBarResolver(scrollBar)
                 }
-                .listStyle(.plain)
+                .readingDraggableScrollBar(scrollBar)
                 .overlay {
                     if (entries?.isEmpty ?? rows.isEmpty) && isSearching { ReadingUnavailableView.search(text: search) }
                 }
@@ -1106,7 +1118,7 @@ struct ReaderTableOfContents: View {
     @ViewBuilder private func chapterRow(_ row: ReaderChapterDirectory.Row) -> some View {
         if row.number != nil {
             chapterButton(row, title: row.title)
-                .listRowBackground(rowBackground(for: row.id))
+                .padding(.vertical, 4)
         } else {
             Label(row.title, systemImage: "books.vertical")
                 .font(.headline)
@@ -1146,7 +1158,7 @@ struct ReaderTableOfContents: View {
         }
         .buttonStyle(.plain)
         .padding(.leading, CGFloat(min(entry.depth, 8)) * 16)
-        .listRowBackground(rowBackground(for: entry.chapter?.id))
+        .padding(.vertical, 4)
     }
 
     private func rowBackground(for chapter: Int?) -> Color {

@@ -2,7 +2,32 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
-## 2026-12-30（修复 Hi歌曲音乐网播放页解析 + 音乐/听书章节本地缓存）
+## 2026-12-30（整书离线统一媒体缓存 + 音乐歌单 / 视频播放单 / 图库文件夹 + 视频与图片缓存 + 发现页下拉刷新修复 + 目录自绘滚动条）
+
+- **类型**：功能 / 修复 / 体验优化
+- **改动摘要**：
+  1. 阅读模块「整书离线」页面（书架右上角 → 整书离线）改造为统一媒体缓存中心：除文字书与漫画的整书离线任务外，新增「音乐缓存（`AudioTrackCache`）」「视频缓存（`VideoCacheStore`）」「图片缓存 · 图库文件夹（`MediaLibraryStore`）」三个分区；顶部按「全部 / 文字 / 漫画 / 音乐 / 视频 / 图片」分段筛选，每行加类型小标签（`MediaTypeTag`：文字、漫画、音乐、视频、图片）；每条记录都支持导出（`MediaExportResultView` 可分享或存储到文件）、移除，视频缓存还支持直接点开全屏播放。
+  2. 新增媒体库存储 `MediaLibraryStore`（`Sources/LegadoCore/Media/MediaLibrary.swift`）：按音乐歌单、视频播放单、图片图库三种类型维护自定义文件夹与条目，支持新建 / 重命名 / 删除文件夹（删除后自动补回默认文件夹）、文件夹与条目置顶、文件夹与条目上下移动、条目跨文件夹移动、从本机导入音频 / 视频 / 图片文件、从相册导入图片、缓存图片书到图库；数据持久化在 `Application Support/Legado/MediaLibrary/library.json`。
+  3. 音乐歌单：新增 `MediaQueuePlayer`（`MediaQueuePlayerModel` / `MediaQueuePlayerView`），在音乐播放页右上角菜单新增「加入歌单」与「我的歌单」入口，可把当前曲目加入已有或新建的歌单文件夹；歌单页按列表顺序跨书、跨本地文件连续播放，支持顺序播放、单曲循环、随机播放、列表循环（默认列表循环，模式记忆到 `UserDefaults.mediaQueuePlayMode`），支持拖动进度、上一首 / 下一首、移除条目，模块切换时通过 `MediaQueuePlaybackCenter.stopAll()` 统一停止。
+  4. 视频缓存 + 视频播放单：新增 `VideoCacheStore`（`Sources/LegadoCore/Media/VideoCacheStore.swift`），支持直链视频文件下载与 HLS（主清单选最高码率变体、分片与 `#EXT-X-MAP` 改写为本地相对路径、本地回环 HTTP 服务支持 Range 播放）；视频播放页右上角菜单新增「缓存本集 / 取消缓存 / 删除离线缓存 / 加入视频播放单」，顶栏显示「已缓存 / 缓存 N%」标签；已缓存的视频再次打开时优先从本地副本播放；视频播放单里的条目点击后直接全屏进入播放（`MediaVideoPlayerScreen`，兼容本地文件、已缓存视频与在线书源）。
+  5. 图片缓存 + 图库：新增 `GalleryCacheService`（`Sources/LegadoCore/Media/GalleryCacheService.swift`），可把整本图片书 / 漫画的章节图片按书自动建同名图库文件夹逐张落盘并显示进度；图库文件夹支持从相册多选导入、导入图片文件、缓存图片书、查看单张图片（`MediaImageViewerScreen`）与导出（单张导出，文件夹整体打 ZIP 导出）。
+  6. 修复发现页书源列表下拉刷新卡在加载中、需返回重进才显示的问题：`ExploreSourceViewModel.reload()` 改为独立新建 Task 执行且不再继承调用方取消（仅取消旧的 reload 任务），并通过序号判断丢弃过期结果；`ExploreView` 的 `.idle` 状态补充 `.task { await model.load() }` 自动重试。
+  7. 书籍详情页移除自绘滚动条，恢复系统滚动指示条；阅读页目录（`ReaderTableOfContents`）、书籍详情页目录列表（`BookDetailChapterList`）与 EPUB 目录（`EPUBReaderView.tocSheet`）改用 `ScrollView + LazyVStack` 并接入自绘可拖动滚动条（`.readingScrollBarResolver` / `.readingDraggableScrollBar`）。
+  8. 模块切换清理：`ReaderModuleLifecycle.deactivate()` 增加停止歌单播放器与视频本地回环服务。
+- **关键文件**：
+  - `Sources/LegadoCore/Media/MediaLibrary.swift`（新建：文件夹 / 条目模型、持久化、导入、归档导出）
+  - `Sources/LegadoCore/Media/VideoCacheStore.swift`（新建：视频直链与 HLS 缓存、本地回环播放服务、导出）
+  - `Sources/LegadoCore/Media/GalleryCacheService.swift`（新建：图片书批量缓存到图库）
+  - `Sources/LegadoCore/Book/AudioBookModels.swift`（`AudioCacheEntry` 索引、`entries()` / `exportURL(for:)` / `remove(entryID:)`）
+  - `App/Features/Media/MediaCenterViews.swift`（新建：类型标签、导出页、加入歌单面板、媒体解析器、歌单 / 播放单 / 图库首页与文件夹详情、图片查看、视频播放页）
+  - `App/Features/Media/MediaQueuePlayer.swift`（新建：音乐歌单播放模型与播放页）
+  - `App/Features/Settings/LibraryTransferViews.swift`（`OfflineBooksView` 统一缓存中心）
+  - `App/Features/Reader/ReaderAudioView.swift`、`ReaderVideoView.swift`、`ReaderSupport.swift`、`EPUBReaderView.swift`
+  - `App/Features/Explore/ExploreSourceViewModel.swift`、`ExploreView.swift`、`App/Features/Books/BookDetailView.swift`
+  - `App/Features/Modules/ModuleCoordinator.swift`、`Package.swift`、`Legado.xcodeproj/project.pbxproj`
+  - `Tests/LegadoCoreTests/MediaLibraryTests.swift`（新建）、`Tests/LegadoAppModelsTests/ExploreRegressionTests.swift`
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动与新增 Swift 文件无尾随空格、`git diff --check` 通过；`project.pbxproj` 新增文件引用 / 构建文件 / `Sources` 编译阶段登记与引用次数已核对；本机为 Windows 无 Xcode，功能与新增单测需以 GitHub Actions `Build IPA` 与实机验证为准。
 
 - **类型**：修复 / 功能
 - **改动摘要**：

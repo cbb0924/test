@@ -28,6 +28,13 @@ private struct VideoAutoHideKey: Equatable {
     let sheet: Bool
 }
 
+enum VideoCacheState: Equatable {
+    case none
+    case downloading(Double)
+    case cached
+    case failed(String)
+}
+
 /// Owns video playback for `bookSourceType == 4` sources: resolves the current
 /// episode's stream URL with headers, drives `AVPlayer`, persists position and
 /// advances episodes. Mirrors `ReaderAudioSession`'s lifecycle so switching
@@ -53,9 +60,12 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
     @Published private(set) var currentQualityTitle = VideoQualityOption.auto.title
     @Published private(set) var isPictureInPictureActive = false
     @Published private(set) var canUsePictureInPicture = false
+    @Published private(set) var cacheState: VideoCacheState = .none
 
     private var loadTask: Task<Void, Never>?
     private var qualityTask: Task<Void, Never>?
+    private var cacheTask: Task<Void, Never>?
+    private var currentStream: ResolvedVideoStream?
     private var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
@@ -195,6 +205,9 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
         loadTask = nil
         qualityTask?.cancel()
         qualityTask = nil
+        cacheTask?.cancel()
+        cacheTask = nil
+        currentStream = nil
         qualityOptions = [.auto]
         selectedQualityID = VideoQualityOption.auto.id
         currentQualityTitle = VideoQualityOption.auto.title
@@ -227,6 +240,69 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
     }
 
     func retry() { load() }
+
+    // MARK: - 离线缓存与播放单
+
+    /// 把当前集缓存到本地：直链视频保存为文件，HLS 下载分片并改写清单，可在「整书离线」导出。
+    func cacheCurrent() {
+        guard let stream = currentStream, let chapter = reader.currentChapter,
+              stream.url.scheme?.lowercased() == "http" || stream.url.scheme?.lowercased() == "https" else { return }
+        if case .downloading = cacheState { return }
+        if case .cached = cacheState { return }
+        let book = reader.book
+        cacheTask?.cancel()
+        cacheState = .downloading(0)
+        cacheTask = Task { [weak self] in
+            do {
+                _ = try await VideoCacheStore.shared.cache(stream: stream, book: book, chapter: chapter) { [weak self] progress in
+                    guard let self, self.reader.book.bookUrl == book.bookUrl else { return }
+                    self.cacheState = .downloading(min(max(progress, 0), 1))
+                }
+                guard !Task.isCancelled, let self else { return }
+                if let current = self.reader.currentChapter, current.url == chapter.url {
+                    self.cacheState = .cached
+                }
+            } catch {
+                guard let self else { return }
+                if error is CancellationError {
+                    self.cacheState = .none
+                } else {
+                    self.cacheState = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func cancelCache() {
+        guard case .downloading = cacheState else { return }
+        cacheTask?.cancel()
+        cacheTask = nil
+        cacheState = .none
+    }
+
+    func removeCachedCurrent() {
+        guard let chapter = reader.currentChapter else { return }
+        cacheTask?.cancel()
+        cacheTask = nil
+        VideoCacheStore.shared.remove(bookURL: reader.book.bookUrl, chapterURL: chapter.url)
+        cacheState = .none
+    }
+
+    /// 把当前集加入视频播放单，之后在播放单里点一下即可直接播放。
+    func addCurrentToPlaylist(folderID: String) throws {
+        guard let chapter = reader.currentChapter else { return }
+        let book = reader.book
+        _ = try MediaLibraryStore.shared.addItem(
+            kind: .video, folderID: folderID,
+            title: chapter.title.isEmpty ? book.name : chapter.title,
+            subtitle: book.name,
+            identity: "\(book.bookUrl)|\(chapter.url)",
+            bookURL: book.bookUrl, bookName: book.name,
+            origin: book.origin == "local" ? nil : book.origin,
+            chapterIndex: reader.currentIndex, chapterURL: chapter.url,
+            chapterTitle: chapter.title
+        )
+    }
 
     func selectQuality(_ option: VideoQualityOption) {
         selectedQualityID = option.id
@@ -442,6 +518,7 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
         chapterTitle = chapter.title
         isLoading = true
         let source = reader.imageSource
+        cacheState = VideoCacheStore.shared.record(bookURL: reader.book.bookUrl, chapterURL: chapter.url) != nil ? .cached : .none
         loadTask = Task { [weak self, reader] in
             do {
                 // 本地导入的视频直接使用文件 URL 播放，不走书源规则解析。
@@ -449,6 +526,13 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
                     guard let self, self.active, generation == self.loadGeneration else { return }
                     let stream = ResolvedVideoStream(url: localURL, headers: [:])
                     self.startPlayback(stream: stream, resumeMilliseconds: max(reader.requestedPosition, 0))
+                    return
+                }
+                // 已缓存的视频优先使用本地副本，断网或源站失效时也能观看。
+                if let cached = await VideoCacheStore.shared.localStream(bookURL: reader.book.bookUrl, chapterURL: chapter.url) {
+                    guard let self, self.active, generation == self.loadGeneration else { return }
+                    self.cacheState = .cached
+                    self.startPlayback(stream: cached, resumeMilliseconds: max(reader.requestedPosition, 0))
                     return
                 }
                 let report = try await reader.loadVideoChapter()
@@ -484,6 +568,7 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
     }
 
     private func startPlayback(stream: ResolvedVideoStream, resumeMilliseconds: Int) {
+        currentStream = stream
         isLoading = false
         errorMessage = nil
         currentTime = 0
@@ -725,6 +810,7 @@ struct ReaderVideoView: View {
     @State private var isScrubbing = false
     @State private var scrubTime: Double = 0
     @State private var interactionToken = 0
+    @State private var showsAddToPlaylist = false
     private let onFinish: (@MainActor (ReaderViewModel) -> Void)?
 
     init(model: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel,
@@ -789,6 +875,11 @@ struct ReaderVideoView: View {
             if message != nil { showControls() }
         }
         .sheet(isPresented: $showsEpisodes) { episodeList }
+        .sheet(isPresented: $showsAddToPlaylist) {
+            AddToPlaylistSheet(kind: .video, title: session.chapterTitle.isEmpty ? session.reader.book.name : session.chapterTitle) { folder in
+                try session.addCurrentToPlaylist(folderID: folder.id)
+            }
+        }
         .task(id: autoHideKey) {
             guard controlsVisible, !isLocked, session.isPlaying, !isScrubbing, !showsEpisodes,
                   session.errorMessage == nil, !session.isLoading else { return }
@@ -977,9 +1068,11 @@ struct ReaderVideoView: View {
                     .background(Color.red.opacity(0.85), in: Capsule())
                     .accessibilityLabel("直播")
             }
+            cacheBadge
             if session.qualityOptions.count > 1 {
                 qualityMenu
             }
+            videoMenu
             if session.canUsePictureInPicture {
                 circleButton(systemName: session.isPictureInPictureActive ? "pip.exit" : "pip.enter",
                              label: session.isPictureInPictureActive ? "退出小窗播放" : "小窗播放") {
@@ -995,6 +1088,55 @@ struct ReaderVideoView: View {
         .padding(.horizontal, landscape ? 20 : 14)
         .padding(.top, landscape ? 8 : 8)
         .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var cacheBadge: some View {
+        switch session.cacheState {
+        case .cached:
+            Text("已缓存")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(ReadingTheme.accent.opacity(0.85), in: Capsule())
+                .accessibilityLabel("已缓存到本地")
+        case .downloading(let progress):
+            Text("缓存 \(Int((progress * 100).rounded()))%")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.18), in: Capsule())
+                .accessibilityLabel("正在缓存 \(Int((progress * 100).rounded()))%")
+        default:
+            EmptyView()
+        }
+    }
+
+    private var videoMenu: some View {
+        Menu {
+            switch session.cacheState {
+            case .downloading:
+                Button("取消缓存", systemImage: "xmark.circle", role: .destructive) { session.cancelCache() }
+            case .cached:
+                Button("删除离线缓存", systemImage: "trash", role: .destructive) { session.removeCachedCurrent() }
+            case .none, .failed:
+                Button("缓存本集", systemImage: "arrow.down.circle") { session.cacheCurrent() }
+            }
+            if case .failed(let message) = session.cacheState {
+                Text(message)
+            }
+            Divider()
+            Button("加入视频播放单", systemImage: "text.badge.plus") { showsAddToPlaylist = true }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(.white.opacity(0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("缓存、加入播放单")
     }
 
     private var qualityMenu: some View {

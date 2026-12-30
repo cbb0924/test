@@ -196,6 +196,11 @@
         ED1000000000000000000003 /* EPUBReaderIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED2000000000000000000003; };
         B30B01000000000000000002 /* BookCoverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30B02000000000000000002; };
 		C01800000000000000000001 /* ChapterImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000001; };
+		E1C000000000000000000001 /* MediaLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000001; };
+		E1C000000000000000000002 /* VideoCacheStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000002; };
+		E1C000000000000000000003 /* GalleryCacheService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000003; };
+		E1C000000000000000000004 /* MediaCenterViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B000000000000000000001; };
+		E1C000000000000000000005 /* MediaQueuePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B000000000000000000002; };
 		C01800000000000000000002 /* ReaderComicView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000002; };
 		D81000000000000000000001 /* ReaderPresentationStages.swift in Sources */ = {isa = PBXBuildFile; fileRef = D82000000000000000000001 /* ReaderPresentationStages.swift */; };
 		D81000000000000000000002 /* WebViewChallengePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D82000000000000000000002 /* WebViewChallengePolicy.swift */; };
@@ -406,6 +411,11 @@
         ED2000000000000000000003 /* EPUBReaderIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderTests/EPUBReaderIntegrationTests.swift; sourceTree = SOURCE_ROOT; };
         B30B02000000000000000002 /* BookCoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LegadoReaderTests/BookCoverTests.swift; sourceTree = SOURCE_ROOT; };
 		C01700000000000000000001 /* ChapterImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/LegadoCore/Book/ChapterImages.swift; sourceTree = SOURCE_ROOT; };
+		E1A000000000000000000001 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
+		E1A000000000000000000002 /* VideoCacheStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCacheStore.swift; sourceTree = "<group>"; };
+		E1A000000000000000000003 /* GalleryCacheService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryCacheService.swift; sourceTree = "<group>"; };
+		E1B000000000000000000001 /* MediaCenterViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCenterViews.swift; sourceTree = "<group>"; };
+		E1B000000000000000000002 /* MediaQueuePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaQueuePlayer.swift; sourceTree = "<group>"; };
 		C01700000000000000000002 /* ReaderComicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Features/Reader/ReaderComicView.swift; sourceTree = SOURCE_ROOT; };
 		D82000000000000000000001 /* ReaderPresentationStages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPresentationStages.swift; sourceTree = "<group>"; };
 		D82000000000000000000002 /* WebViewChallengePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewChallengePolicy.swift; sourceTree = "<group>"; };
@@ -499,6 +509,7 @@
 				A30000000000000000000008 /* Activity Feature */,
 				A30000000000000000000009 /* RSS Feature */,
 				A3000000000000000000000A /* TTS Feature */,
+				E1B000000000000000000010 /* Media Feature */,
 				A20000000000000000000005 /* Info.plist */,
 			);
 			path = App;
@@ -620,6 +631,15 @@
 			path = Features/TTS;
 			sourceTree = "<group>";
 		};
+		E1B000000000000000000010 /* Media Feature */ = {
+			isa = PBXGroup;
+			children = (
+				E1B000000000000000000001 /* MediaCenterViews.swift */,
+				E1B000000000000000000002 /* MediaQueuePlayer.swift */,
+			);
+			path = Features/Media;
+			sourceTree = "<group>";
+		};
 		C30000000000000000000001 /* LegadoCore */ = {
 			isa = PBXGroup;
 			children = (
@@ -638,8 +658,19 @@
 				C3000000000000000000000E /* Sync */,
 				AF3000000000000000000001 /* AI */,
 				AF3000000000000000000002 /* Server */,
+				E1A000000000000000000010 /* Media */,
 			);
 			path = Sources/LegadoCore;
+			sourceTree = "<group>";
+		};
+		E1A000000000000000000010 /* Media */ = {
+			isa = PBXGroup;
+			children = (
+				E1A000000000000000000001 /* MediaLibrary.swift */,
+				E1A000000000000000000002 /* VideoCacheStore.swift */,
+				E1A000000000000000000003 /* GalleryCacheService.swift */,
+			);
+			path = Media;
 			sourceTree = "<group>";
 		};
 		C30000000000000000000002 /* Domain */ = {
@@ -1095,6 +1126,11 @@
 				BA1000000000000000000071 /* ReaderPageTurn.swift in Sources */,
 				C01800000000000000000002 /* ReaderComicView.swift in Sources */,
 				C01800000000000000000001 /* ChapterImages.swift in Sources */,
+				E1C000000000000000000001 /* MediaLibrary.swift in Sources */,
+				E1C000000000000000000002 /* VideoCacheStore.swift in Sources */,
+				E1C000000000000000000003 /* GalleryCacheService.swift in Sources */,
+				E1C000000000000000000004 /* MediaCenterViews.swift in Sources */,
+				E1C000000000000000000005 /* MediaQueuePlayer.swift in Sources */,
 				B10000000000000000000029 /* ReaderScrollView.swift in Sources */,
 				A10000000000000000000024 /* ReaderSupport.swift in Sources */,
 				C7B100000000000000000001 /* ReaderVolumeInput.swift in Sources */,

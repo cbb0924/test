@@ -85,6 +85,9 @@ struct AndroidLibraryImportView: View {
 struct OfflineBooksView: View {
     @EnvironmentObject private var library: BookLibraryModel
     @EnvironmentObject private var sources: SourceLibraryModel
+    @EnvironmentObject private var activity: ReadingActivityModel
+    @ObservedObject private var videoCache = VideoCacheStore.shared
+    @ObservedObject private var mediaLibrary = MediaLibraryStore.shared
     @State private var progress: [OfflineEditionProgress] = []
     @State private var scope = OfflineEditions.Scope.nextTen
     @State private var picking = false
@@ -95,38 +98,109 @@ struct OfflineBooksView: View {
     @State private var exportBook: Book?
     @State private var comicExport: ComicExportFile?
     @State private var exportingID: String?
+    @State private var filter: CacheFilter = .all
+    @State private var audioEntries: [AudioCacheEntry] = []
+    @State private var exportRoute: MediaExportRoute?
+    @State private var removingAudio: AudioCacheEntry?
+    @State private var removingVideo: VideoCacheRecord?
+    @State private var playingVideo: MediaItem?
+    @State private var removingImageFolder: MediaFolder?
+    @State private var exportingGalleryID: String?
     private static let exportedDefaultsKey = "offlineEditionExportedIDs"
+
+    private enum CacheFilter: String, CaseIterable, Identifiable {
+        case all, text, comic, music, video, image
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: "全部"
+            case .text: "文字"
+            case .comic: "漫画"
+            case .music: "音乐"
+            case .video: "视频"
+            case .image: "图片"
+            }
+        }
+    }
+
+    private var showsOfflineBooks: Bool { filter == .all || filter == .text || filter == .comic }
+    private var showsMusic: Bool { filter == .all || filter == .music }
+    private var showsVideo: Bool { filter == .all || filter == .video }
+    private var showsImage: Bool { filter == .all || filter == .image }
 
     var body: some View {
         List {
             Section {
+                Picker("筛选类型", selection: $filter) {
+                    ForEach(CacheFilter.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
                 Button("选择要下载的书") { picking = true }.disabled(loading)
                 if loading { ProgressView("读取目录") }
-                if let message { Text(message).foregroundStyle(.secondary) }
-            } footer: { Text("已下载的正文可离线阅读。重新打开应用后，进行中的下载会继续。") }
-            ForEach(progress) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(item.title).font(.headline)
-                        if exportedIDs.contains(item.id) { ExportedTag() }
+                if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+            } footer: {
+                Text("整书离线、音乐、视频与图片缓存都汇总在这里，可按类型筛选并导出。")
+            }
+            Section("歌单 · 播放单 · 图库") {
+                NavigationLink {
+                    MediaCollectionHomeView(kind: .music)
+                } label: {
+                    mediaCenterLabel("音乐歌单", icon: "music.note.list", count: mediaLibrary.allItems(kind: .music).count)
+                }
+                NavigationLink {
+                    MediaCollectionHomeView(kind: .video)
+                } label: {
+                    mediaCenterLabel("视频播放单", icon: "play.rectangle.on.rectangle", count: mediaLibrary.allItems(kind: .video).count)
+                }
+                NavigationLink {
+                    MediaCollectionHomeView(kind: .image)
+                } label: {
+                    mediaCenterLabel("图库", icon: "photo.on.rectangle.angled", count: mediaLibrary.allItems(kind: .image).count)
+                }
+            }
+            if showsOfflineBooks {
+                Section("整书离线（文字 / 漫画）") {
+                    if filteredProgress.isEmpty {
+                        Text("还没有整书离线任务，点上方「选择要下载的书」开始缓存。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    ProgressView(value: Double(item.saved), total: Double(max(1, item.total)))
-                    Text("\(status(item)) · 正文 \(item.textSaved)/\(item.total) 章").font(.caption)
-                    if item.imagesFound > 0 { Text("图片 \(item.imagesSaved)/\(item.imagesFound)").font(.caption) }
-                    if let cause = item.message { Text(cause).font(.caption).foregroundStyle(.secondary) }
-                    HStack {
-                        if item.state == .waiting {
-                            Button("暂停") { perform { try await OfflineEditions.shared.pause(item.id) } }
-                        } else if item.state == .paused || item.failed > 0 {
-                            Button(item.failed > 0 ? "重试失败章节" : "继续") {
-                                perform { try await OfflineEditions.shared.activate(sources: sources.sources); try await OfflineEditions.shared.resume(item.id) }
-                            }
-                        }
-                        Button(exportingID == item.id ? "导出中…" : "导出") { beginExport(item) }
-                            .disabled(exportingID != nil || (item.textSaved == 0 && item.imagesSaved == 0))
-                        Spacer()
-                        Button("移除下载", role: .destructive) { removal = item }
-                    }.buttonStyle(.borderless)
+                    ForEach(filteredProgress) { item in
+                        offlineRow(item)
+                    }
+                }
+            }
+            if showsMusic {
+                Section("音乐缓存（\(audioEntries.count)）") {
+                    if audioEntries.isEmpty {
+                        Text("还没有缓存的音乐，在音乐播放页点缓存后会记录在这里。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(audioEntries) { entry in
+                        audioRow(entry)
+                    }
+                }
+            }
+            if showsVideo {
+                Section("视频缓存（\(videoCache.records.count)）") {
+                    if videoCache.records.isEmpty {
+                        Text("还没有缓存的视频，在视频播放页右上角菜单点「缓存本集」。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(videoCache.records) { record in
+                        videoRow(record)
+                    }
+                }
+            }
+            if showsImage {
+                Section("图片缓存 · 图库文件夹（\(mediaLibrary.folders(for: .image).count)）") {
+                    let folders = mediaLibrary.folders(for: .image)
+                    ForEach(folders) { folder in
+                        galleryRow(folder)
+                    }
                 }
             }
         }
@@ -156,18 +230,229 @@ struct OfflineBooksView: View {
         .sheet(item: $comicExport) { file in
             ComicExportResultView(file: file)
         }
+        .sheet(item: $exportRoute) { route in
+            MediaExportResultView(url: route.url)
+        }
+        .fullScreenCover(item: $playingVideo) { item in
+            MediaVideoPlayerScreen(item: item)
+        }
         .alert(item: $removal) { item in
             Alert(title: Text("移除《\(item.title)》的离线下载？"), primaryButton: .destructive(Text("移除")) {
                 clearExported(item.id)
                 perform { try await OfflineEditions.shared.remove(item.id) }
             }, secondaryButton: .cancel())
         }
+        .alert("移除音频缓存", isPresented: Binding(get: { removingAudio != nil }, set: { if !$0 { removingAudio = nil } }), presenting: removingAudio) { entry in
+            Button("移除", role: .destructive) {
+                AudioTrackCache.shared.remove(entryID: entry.id)
+                removingAudio = nil
+                reloadAudioEntries()
+            }
+            Button("取消", role: .cancel) { removingAudio = nil }
+        } message: { entry in
+            Text("将删除「\(entry.displayTitle)」的本地音频缓存（\(byteText(entry.byteCount))），再次播放需重新缓存。")
+        }
+        .alert("移除视频缓存", isPresented: Binding(get: { removingVideo != nil }, set: { if !$0 { removingVideo = nil } }), presenting: removingVideo) { record in
+            Button("移除", role: .destructive) {
+                videoCache.remove(id: record.id)
+                removingVideo = nil
+            }
+            Button("取消", role: .cancel) { removingVideo = nil }
+        } message: { record in
+            Text("将删除「\(record.displayTitle)」的本地视频缓存（\(byteText(record.byteCount))）。")
+        }
+        .alert("删除图库文件夹", isPresented: Binding(get: { removingImageFolder != nil }, set: { if !$0 { removingImageFolder = nil } }), presenting: removingImageFolder) { folder in
+            Button("删除", role: .destructive) {
+                do { try mediaLibrary.deleteFolder(id: folder.id) } catch { message = error.localizedDescription }
+                removingImageFolder = nil
+            }
+            Button("取消", role: .cancel) { removingImageFolder = nil }
+        } message: { folder in
+            Text("将删除「\(folder.name)」及其中 \(mediaLibrary.items(inFolder: folder.id).count) 张图片，无法恢复。")
+        }
         .task {
             exportedIDs = Set(UserDefaults.standard.stringArray(forKey: Self.exportedDefaultsKey) ?? [])
+            reloadAudioEntries()
             do {
                 try await OfflineEditions.shared.activate(sources: sources.sources)
                 for await items in try await OfflineEditions.shared.observe() { progress = items }
             } catch { message = error.localizedDescription }
+        }
+    }
+
+    // MARK: - 行视图
+
+    private func mediaCenterLabel(_ title: String, icon: String, count: Int) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(ReadingTheme.accent).frame(width: 24)
+            Text(title)
+            Spacer()
+            Text("\(count)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var filteredProgress: [OfflineEditionProgress] {
+        switch filter {
+        case .text: progress.filter { !isComic($0) }
+        case .comic: progress.filter { isComic($0) }
+        default: progress
+        }
+    }
+
+    private func isComic(_ item: OfflineEditionProgress) -> Bool {
+        if item.textSaved > 0 { return false }
+        return item.imagesFound > 0 || item.imagesSaved > 0
+    }
+
+    @ViewBuilder private func offlineRow(_ item: OfflineEditionProgress) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(item.title).font(.headline)
+                MediaTypeTag(text: isComic(item) ? "漫画" : "文字",
+                             systemImage: isComic(item) ? "photo.on.rectangle" : "book",
+                             color: isComic(item) ? ReadingTheme.coral : ReadingTheme.accent)
+                if exportedIDs.contains(item.id) { ExportedTag() }
+            }
+            ProgressView(value: Double(item.saved), total: Double(max(1, item.total)))
+            Text("\(status(item)) · 正文 \(item.textSaved)/\(item.total) 章").font(.caption)
+            if item.imagesFound > 0 { Text("图片 \(item.imagesSaved)/\(item.imagesFound)").font(.caption) }
+            if let cause = item.message { Text(cause).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                if item.state == .waiting {
+                    Button("暂停") { perform { try await OfflineEditions.shared.pause(item.id) } }
+                } else if item.state == .paused || item.failed > 0 {
+                    Button(item.failed > 0 ? "重试失败章节" : "继续") {
+                        perform { try await OfflineEditions.shared.activate(sources: sources.sources); try await OfflineEditions.shared.resume(item.id) }
+                    }
+                }
+                Button(exportingID == item.id ? "导出中…" : "导出") { beginExport(item) }
+                    .disabled(exportingID != nil || (item.textSaved == 0 && item.imagesSaved == 0))
+                Spacer()
+                Button("移除下载", role: .destructive) { removal = item }
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func audioRow(_ entry: AudioCacheEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(entry.displayTitle).font(.headline).lineLimit(2)
+                MediaTypeTag(text: "音乐", systemImage: "music.note", color: ReadingTheme.coral)
+            }
+            if !entry.bookName.isEmpty, entry.bookName != entry.displayTitle {
+                Text(entry.bookName).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("\(entry.fileCount) 个音频文件 · \(byteText(entry.byteCount))")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("导出") { exportAudio(entry) }
+                Spacer()
+                Button("移除", role: .destructive) { removingAudio = entry }
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func videoRow(_ record: VideoCacheRecord) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(record.displayTitle).font(.headline).lineLimit(2)
+                MediaTypeTag(text: "视频", systemImage: "play.rectangle", color: ReadingTheme.accent)
+                if record.isHLS {
+                    Text("HLS").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                }
+            }
+            if !record.bookName.isEmpty, record.bookName != record.displayTitle {
+                Text(record.bookName).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("\(record.fileCount) 个文件 · \(byteText(record.byteCount))")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("播放") { playingVideo = mediaItem(for: record) }
+                Button("导出") { exportVideo(record) }
+                Spacer()
+                Button("移除", role: .destructive) { removingVideo = record }
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    private func galleryRow(_ folder: MediaFolder) -> some View {
+        let items = mediaLibrary.items(inFolder: folder.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(folder.name).font(.headline)
+                MediaTypeTag(text: "图片", systemImage: "photo", color: ReadingTheme.accent)
+                if folder.isPinned {
+                    Text("置顶").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                }
+            }
+            Text("\(items.count) 张图片").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(exportingGalleryID == folder.id ? "导出中…" : "导出") { exportGallery(folder) }
+                    .disabled(items.isEmpty || exportingGalleryID != nil)
+                Spacer()
+                Button("删除文件夹", role: .destructive) { removingImageFolder = folder }
+            }.buttonStyle(.borderless)
+        }
+    }
+
+    // MARK: - 媒体导出与转换
+
+    private func byteText(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func reloadAudioEntries() {
+        audioEntries = AudioTrackCache.shared.entries()
+    }
+
+    private func mediaItem(for record: VideoCacheRecord) -> MediaItem {
+        MediaItem(id: record.id, kind: .video, folderID: "", title: record.displayTitle,
+                  subtitle: record.bookName, bookURL: record.bookURL, bookName: record.bookName,
+                  origin: record.origin, chapterURL: record.chapterURL,
+                  chapterTitle: record.chapterTitle)
+    }
+
+    private func exportAudio(_ entry: AudioCacheEntry) {
+        do {
+            exportRoute = MediaExportRoute(url: try AudioTrackCache.shared.exportURL(for: entry))
+        } catch {
+            message = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func exportVideo(_ record: VideoCacheRecord) {
+        do {
+            exportRoute = MediaExportRoute(url: try videoCache.exportURL(for: record))
+        } catch {
+            message = "导出失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func exportGallery(_ folder: MediaFolder) {
+        guard exportingGalleryID == nil else { return }
+        exportingGalleryID = folder.id
+        let items = mediaLibrary.items(inFolder: folder.id)
+        Task {
+            defer { exportingGalleryID = nil }
+            do {
+                var files: [(name: String, url: URL)] = []
+                for item in items {
+                    guard let url = mediaLibrary.localFileURL(for: item) else { continue }
+                    let ext = url.pathExtension
+                    let name = MediaArchive.sanitizedFilename(item.title, fallback: "image") + (ext.isEmpty ? "" : "." + ext)
+                    files.append((name, url))
+                }
+                let url = try MediaArchive.zip(files: files, title: folder.name)
+                exportRoute = MediaExportRoute(url: url)
+            } catch {
+                message = "导出失败：\(error.localizedDescription)"
+            }
         }
     }
 

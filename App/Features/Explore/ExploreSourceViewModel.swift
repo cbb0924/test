@@ -39,6 +39,8 @@ final class ExploreSourceViewModel: ObservableObject {
     private var canLoadMore = false
     private var generation = UUID()
     private var paginationTask: Task<Void, Never>?
+    private var reloadTask: Task<Void, Never>?
+    private var reloadSerial = 0
 
     init(source: BookSource, service: BookExploreService = .init(), demoBooks: [SearchBook]? = nil) {
         self.source = source
@@ -47,16 +49,27 @@ final class ExploreSourceViewModel: ObservableObject {
         self.demoBooks = demoBooks
     }
 
-    deinit { paginationTask?.cancel() }
+    deinit {
+        paginationTask?.cancel()
+        reloadTask?.cancel()
+    }
 
     func load() async {
         guard state == .idle else { return }
         await reload()
     }
 
+    /// 下拉刷新、工具栏刷新与首次加载都走这里：在不受调用方取消影响的任务里执行，
+    /// 避免 SwiftUI 收回刷新控件时取消任务、把页面长期留在「正在加载…」。
     func reload() async {
-        guard !isPerformingAction else { return }
-        await loadMenu()
+        reloadSerial += 1
+        let serial = reloadSerial
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.reloadSerial == serial else { return }
+            await self.loadMenu()
+        }
+        reloadTask = task
+        await task.value
     }
 
     private func loadMenu(currentValues: [String: String]? = nil) async {

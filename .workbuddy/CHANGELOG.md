@@ -2,6 +2,26 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（书源分组密码锁与隐藏内容过滤 + 侧边栏一键上锁 + 发现页取消置顶 + 书源分组选择 + 漫画与图库翻页卡顿优化）
+
+- **类型**：功能 / 体验优化 / 修复
+- **改动摘要**：
+  1. 书源分组密码锁：新增 `SourceGroupLockStore`（`Sources/LegadoCore/Domain/SourceGroupLockStore.swift`），每个书源分组可单独设置 4 位以上密码（CryptoKit SHA256 加盐迭代 64 次存储于 `UserDefaults` 的 `source.groupLocks.v1`），各分组密码互不相同；已解锁分组仅保存在内存，App 重启或执行「一键上锁」后全部重新隐藏；无分组书源归入「未分组」，`local` 本地书源永不锁定；同一书源属于多个分组时任一分组锁定即视为锁定。
+  2. 发现页分组长按操作：`ExploreView` 分组文件夹新增长按菜单——未设密码时提供「隐藏」（设置密码），已隐藏时可「解锁 / 修改密码 / 取消隐藏」，本次会话已解锁时可「重新隐藏 / 修改密码 / 取消隐藏」；隐藏后的分组文件夹只显示锁图标与「已隐藏」胶囊，点击弹出密码输入框（`GroupLockPromptSheet`），验证通过后本会话内保持展开，其下书源正常显示与使用。
+  3. 发现页书源取消置顶：书源长按菜单的置顶项改为状态切换，已置顶显示「取消置顶」（`SourceLibraryModel.unpinFromTop` 移除置顶标记并重置自定义排序），未置顶仍为「置顶」。
+  4. 全 App 隐藏内容过滤：书源管理页、书架、阅读记录（书籍分组、搜索与阅读时间轴）、书香/媒体中心（歌曲、视频播放单、图库文件夹与全屏查看）、整书离线页（音乐 / 视频 / 图库 / 文字漫画缓存记录与任务）以及缓存下载的书源选择列表，均按 `SourceGroupLockStore.isSourceLocked` 过滤隐藏分组下的书源及其书籍、记录与缓存；`GroupLockContentFilter` 统一处理媒体库条目（按 `bookURL`、`bookName`、来源书源）与文件夹（整夹条目全部隐藏才隐藏，旧版无来源字段的图库条目按文件夹名兜底）。
+  5. 书源管理页与侧边栏：书源管理页分组筛选显示 `🔒` 前缀并列出「已隐藏的分组」入口，选择锁定分组或点击隐藏分组时弹出密码框，解锁后自动选中；侧边栏新增「隐私锁定」卡片，显示已隐藏分组与加密数量并提供「一键上锁」，把所有已解锁分组重新锁定（含本次会话输入过密码的分组）。
+  6. 书源编辑页分组选择：`SourceEditorView` 的 `bookSourceGroup` 字段由纯文本输入改为 `SourceGroupSelectionView`，可从已有分组多选勾选，也可在底部输入名称现场新增分组，保存回写为逗号分隔的分组字符串。
+  7. 漫画 / 图库翻页卡顿优化：`ReaderComicView` 协调器改为共享同页 inflight 图片解码任务、取消旧任务、图片缓存由 48MB 提升至 160MB、加载当前页后预取相邻页（纵向 `row+1/row+2`、分页模式前后各一页）、离线缓存图片在后台批量预读宽高比并保留可见锚点一次刷新行高，避免逐张 `beginUpdates/endUpdates` 抖动；`ChapterImageLoader` 新增 `cachedFileURL` 供离线比例预读；`MediaCenterViews` 新增 `MediaImageCache`（`NSCache` + `CGImageSourceCreateThumbnailAtIndex` 后台缩略图解码）与 `MediaThumbnailView`，图库文件夹缩略图与全屏查看改为异步解码缓存，不再在主线程同步 `UIImage(contentsOfFile:)`；图库缓存图片时写入来源书源（`bookURL`、`bookName`、`origin`）以便隐藏过滤。
+- **关键文件**：
+  - `Sources/LegadoCore/Domain/SourceGroupLockStore.swift`（新建）、`App/Features/Sources/GroupLockViews.swift`（新建：密码弹窗、分组多选、内容过滤）
+  - `App/Features/Explore/ExploreView.swift`、`App/Features/Sources/SourceLibraryModel.swift`、`SourceManagementView.swift`、`SourceEditorView.swift`
+  - `App/RootTabView.swift`、`App/Features/Activity/ReadingActivityModel.swift`、`ReadingHistoryView.swift`、`App/Features/Media/MediaCenterViews.swift`、`App/Features/Settings/LibraryTransferViews.swift`、`App/Features/Modules/ModuleViews.swift`、`App/Features/Reader/ReaderComicView.swift`
+  - `Sources/LegadoCore/Book/ChapterImages.swift`、`Sources/LegadoCore/Media/MediaLibrary.swift`、`GalleryCacheService.swift`、`Sources/LegadoCore/Persistence/ReadingActivityRepository.swift`
+  - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`（新建）、`Package.swift`、`Legado.xcodeproj/project.pbxproj`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动及新增文件无尾随空格、`git diff --check` 通过；新增 `SourceGroupLockStoreTests` 覆盖分组独立密码与重启重锁、`lockAll`/`lockGroup`/`removeLock`、短密码拒绝、多分组与未分组映射、图库缓存来源记录、阅读时间轴排除隐藏书籍；`Legado.xcodeproj/project.pbxproj` 已登记 `SourceGroupLockStore.swift` 与 `GroupLockViews.swift`，`Package.swift` 的 `LegadoAppModels` 已排除 `Sources/GroupLockViews.swift`；本机为 Windows 无 Xcode，编译与实机效果以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-30（书架列数记忆 + 发现页书源分组 + 后台缓存与全局缓存状态条 + 置顶动效统一 + 书源兼容与审计）
 
 - **类型**：修复 / 功能 / 体验优化

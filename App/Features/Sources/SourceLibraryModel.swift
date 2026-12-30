@@ -326,6 +326,7 @@ final class SourceLibraryModel: ObservableObject {
     private let importer = BookSourceImporter()
     private let importTransport: any HTTPTransport
     private let pinnedStore: PinnedSourceStore
+    private let groupLocks: SourceGroupLockStore
     private var pinnedSourceIDs: Set<String>
     private var hasLoadedSources = false
     private var loadTask: Task<Void, Error>?
@@ -345,15 +346,21 @@ final class SourceLibraryModel: ObservableObject {
 
     private func rebuildCatalogIndex() {
         catalogIndex = SourceCatalogIndex(sources: sources, pinnedSourceIDs: pinnedSourceIDs)
+        // 同步书源所属分组，书架、阅读记录与媒体列表据此判断内容是否属于隐藏分组。
+        groupLocks.updateSourceGroups(
+            Dictionary(catalogIndex.entries.map { ($0.id, $0.groups) }, uniquingKeysWith: { first, _ in first })
+        )
         catalogRevision &+= 1
     }
 
     init(repository: any BookSourceRepository, importTransport: any HTTPTransport = URLSessionHTTPTransport.shared,
-         inspectionDirectory: URL? = nil, pinnedStore: PinnedSourceStore = PinnedSourceStore()) {
+         inspectionDirectory: URL? = nil, pinnedStore: PinnedSourceStore = PinnedSourceStore(),
+         groupLocks: SourceGroupLockStore? = nil) {
         inspections = SourceInspections(directory: inspectionDirectory, transport: importTransport)
         self.repository = repository
         self.importTransport = importTransport
         self.pinnedStore = pinnedStore
+        self.groupLocks = groupLocks ?? .shared
         pinnedSourceIDs = pinnedStore.load()
     }
 
@@ -503,6 +510,23 @@ final class SourceLibraryModel: ObservableObject {
             pinnedStore.save(pinnedSourceIDs)
             rebuildCatalogIndex()
         }
+        await persist(updated, singleUpdate: updated[index], successTitle: nil)
+    }
+
+    /// 取消置顶：移除置顶标记并把排序编号恢复为默认值。
+    func unpinFromTop(sourceID: String) async {
+        guard await readyToEdit() else { return }
+        var updated = sources
+        guard let index = updated.firstIndex(where: { $0.id == sourceID }) else { return }
+        let wasPinned = pinnedSourceIDs.contains(sourceID)
+        let orderChanged = updated[index].customOrder != 0
+        updated[index].customOrder = 0
+        if wasPinned {
+            pinnedSourceIDs.remove(sourceID)
+            pinnedStore.save(pinnedSourceIDs)
+            rebuildCatalogIndex()
+        }
+        guard wasPinned || orderChanged else { return }
         await persist(updated, singleUpdate: updated[index], successTitle: nil)
     }
 

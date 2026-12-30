@@ -9,6 +9,7 @@ struct ReadingHistoryView: View {
     @EnvironmentObject private var activity: ReadingActivityModel
     @EnvironmentObject private var books: BookLibraryModel
     @EnvironmentObject private var sources: SourceLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @Environment(\.sizeCategory) private var sizeCategory
     @AppStorage("enableReadRecord") private var enableReadRecord = true
     @AppStorage("readRecordSort") private var sortMode = 0
@@ -23,7 +24,18 @@ struct ReadingHistoryView: View {
         _selectedDayKey = State(initialValue: initialDayKey)
     }
 
+    /// 隐藏分组下的书籍名称；阅读记录按书名聚合，用于同步过滤。
+    private var hiddenBookNames: Set<String> {
+        var names: Set<String> = []
+        for book in books.books where groupLocks.isSourceLocked(book.origin) {
+            names.insert(book.name)
+        }
+        return names
+    }
+
     var body: some View {
+        let hidden = hiddenBookNames
+        let hasVisibleRecords = activity.readRecords.contains { !hidden.contains($0.bookName) }
         VStack(spacing: 0) {
             Picker("阅读记录视图", selection: $mode) {
                 Text("按书籍").tag(Mode.books)
@@ -36,11 +48,13 @@ struct ReadingHistoryView: View {
             if mode == .timeline, let selectedDayKey {
                 dayFilter(selectedDayKey)
             }
-            if activity.readRecords.isEmpty {
+            if !hasVisibleRecords {
                 ReadingIllustratedEmptyState(
                     artwork: "HistoryEmptyArtwork",
-                    title: "还没有阅读记录",
-                    message: enableReadRecord ? "翻页后会按设备累计阅读时长" : "阅读记录当前已关闭"
+                    title: activity.readRecords.isEmpty ? "还没有阅读记录" : "阅读记录已隐藏",
+                    message: activity.readRecords.isEmpty
+                        ? (enableReadRecord ? "翻页后会按设备累计阅读时长" : "阅读记录当前已关闭")
+                        : "隐藏分组下的书籍记录需输入密码解锁后显示"
                 ) { EmptyView() }
             } else {
                 List {
@@ -118,8 +132,10 @@ struct ReadingHistoryView: View {
     }
 
     @ViewBuilder private var bookSections: some View {
-        let summaries = activity.summaries
+        let hidden = hiddenBookNames
+        let summaries = activity.summaries.filter { !hidden.contains($0.bookName) }
         let records = activity.summaries(searchKey: searchText, sortMode: sortMode)
+            .filter { !hidden.contains($0.bookName) }
         Section {
             ReadingLabeledContent("累计阅读", value: duration(summaries.reduce(0) { $0 + $1.readTime }))
             ReadingLabeledContent("读过", value: "\(summaries.count) 本")
@@ -153,7 +169,8 @@ struct ReadingHistoryView: View {
     }
 
     @ViewBuilder private var timelineSections: some View {
-        let days = activity.timelineDays(dayKey: selectedDayKey, searchKey: searchText)
+        let days = activity.timelineDays(dayKey: selectedDayKey, searchKey: searchText,
+                                         excludingBookNames: hiddenBookNames)
         if days.isEmpty {
             if !searchText.isEmpty {
                 ReadingUnavailableView.search(text: searchText)

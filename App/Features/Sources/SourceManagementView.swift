@@ -26,9 +26,13 @@ struct SourceManagementView: View {
     @State private var confirmsBatchDelete = false
     @AppStorage("bookSourceSort") private var sortMode = "manual"
     @AppStorage("bookSourceSortDescending") private var sortDescending = false
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
+    @State private var lockPrompt: GroupLockPrompt?
+    @State private var pendingLockedGroup: String?
 
     private struct QueryKey: Equatable {
         let revision: Int
+        let lockRevision: Int
         let group: String?
         let sortMode: String
         let sortDescending: Bool
@@ -37,21 +41,48 @@ struct SourceManagementView: View {
     private var structuralQueryKey: QueryKey {
         QueryKey(
             revision: library.catalogRevision,
+            lockRevision: groupLocks.revision,
             group: selectedGroup,
             sortMode: sortMode,
             sortDescending: sortDescending
         )
     }
 
+    /// 选择器里的分组名转换为密码锁使用的键（空字符串代表未分组）。
+    private func lockKey(for selection: String) -> String {
+        SourceGroupLockStore.normalized(selection)
+    }
+
+    private func selection(forLockKey key: String) -> String {
+        key == SourceGroupLockStore.ungroupedName ? "" : key
+    }
+
+    private var groupSelectionBinding: Binding<String?> {
+        Binding(get: { selectedGroup }, set: { next in
+            guard let next else {
+                selectedGroup = nil
+                return
+            }
+            let key = lockKey(for: next)
+            if groupLocks.isGroupLocked(key) {
+                pendingLockedGroup = next
+                lockPrompt = .unlock(group: key)
+                return
+            }
+            selectedGroup = next
+        })
+    }
+
     private func recomputeVisibleEntries(for query: String) {
         let index = library.catalogIndex
         let sort = SourceSortKey(storedValue: sortMode)
-        visibleEntries = index.query(
+        let result = index.query(
             group: selectedGroup,
             searchText: query,
             sort: sort,
             descending: sortDescending
         )
+        visibleEntries = result.filter { !groupLocks.isSourceLocked($0.id) }
         if isSelecting {
             let visibleSet = Set(visibleEntries.map(\.id))
             selectedSourceIDs.formIntersection(visibleSet)
@@ -88,11 +119,40 @@ struct SourceManagementView: View {
             } else {
                 List {
                     Section {
-                        Picker("分组", selection: $selectedGroup) {
+                        Picker("分组", selection: groupSelectionBinding) {
                             Text("全部").tag(String?.none)
                             Text("未分组").tag(String?.some(""))
                             ForEach(library.groups, id: \.self) { group in
-                                Text(group).tag(String?.some(group))
+                                Text(groupLocks.isGroupLocked(group) ? "🔒 \(group)" : group)
+                                    .tag(String?.some(group))
+                            }
+                        }
+                    } footer: {
+                        if groupLocks.hasHiddenGroup {
+                            Text("已隐藏 \(groupLocks.hiddenGroups.count) 个分组下的书源，输入密码解锁后才会显示。")
+                        }
+                    }
+                    if !groupLocks.hiddenGroups.isEmpty {
+                        Section("已隐藏的分组") {
+                            ForEach(groupLocks.hiddenGroups, id: \.self) { group in
+                                Button {
+                                    pendingLockedGroup = selection(forLockKey: group)
+                                    lockPrompt = .unlock(group: group)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "lock.fill")
+                                            .foregroundStyle(ReadingTheme.coral)
+                                        Text(group)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Text("解锁")
+                                            .font(.footnote.weight(.medium))
+                                            .foregroundStyle(ReadingTheme.accent)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("sources.hiddenGroup.\(group)")
                             }
                         }
                     }
@@ -178,7 +238,7 @@ struct SourceManagementView: View {
                 index.query(group: key.group, searchText: query, sort: sort, descending: key.sortDescending)
             }.value
             guard !Task.isCancelled, searchText == query, structuralQueryKey == key else { return }
-            visibleEntries = result
+            visibleEntries = result.filter { !groupLocks.isSourceLocked($0.id) }
             if isSelecting {
                 selectedSourceIDs.formIntersection(Set(result.map(\.id)))
             }
@@ -310,6 +370,14 @@ struct SourceManagementView: View {
                 previewPickedFilesWhenReady()
             } onCancel: {
                 showsImporter = false
+            }
+        }
+        .sheet(item: $lockPrompt, onDismiss: { pendingLockedGroup = nil }) { prompt in
+            GroupLockPromptSheet(prompt: prompt) {
+                if let pending = pendingLockedGroup {
+                    selectedGroup = pending
+                    pendingLockedGroup = nil
+                }
             }
         }
     }

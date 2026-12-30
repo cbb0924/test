@@ -311,6 +311,7 @@ private struct BookshelfView: View {
     @State private var selectedGroupID: Int64?
     @State private var editingRemark: Book?
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @State private var readerDestination: ShelfReaderDestination?
 
     private struct ShelfReaderDestination {
@@ -345,7 +346,9 @@ private struct BookshelfView: View {
     var body: some View {
         let groups = shelfGroups
         let currentGroup = groups.first { $0.id == (selectedGroupID ?? BookGroup.idAll) } ?? groups[0]
-        let books = library.books(in: currentGroup, defaultSort: bookshelfSort)
+        let allBooks = library.books(in: currentGroup, defaultSort: bookshelfSort)
+        // 隐藏分组下的书籍不显示在书架上，解锁分组后恢复。
+        let books = allBooks.filter { !groupLocks.isSourceLocked($0.origin) }
         let groupCount = books.count
         GeometryReader { geometry in
             ScrollView {
@@ -366,7 +369,7 @@ private struct BookshelfView: View {
                             EmptyBookshelfHero { showsLocalImporter = true }
                                 .padding(.top, min(80, max(24, geometry.size.height * 0.075)))
                         } else if books.isEmpty {
-                            emptySelection(groupIsEmpty: true)
+                            emptySelection(groupIsEmpty: allBooks.isEmpty)
                         } else {
                             bookshelfSummary(group: currentGroup, count: books.count)
                             if bookshelfLayout.hasPrefix("grid") {

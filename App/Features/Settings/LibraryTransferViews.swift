@@ -89,6 +89,7 @@ struct OfflineBooksView: View {
     @ObservedObject private var videoCache = VideoCacheStore.shared
     @ObservedObject private var audioCache = AudioTrackCache.shared
     @ObservedObject private var mediaLibrary = MediaLibraryStore.shared
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @State private var progress: [OfflineEditionProgress] = []
     @State private var scope = OfflineEditions.Scope.nextTen
     @State private var picking = false
@@ -131,6 +132,53 @@ struct OfflineBooksView: View {
     private var showsVideo: Bool { filter == .all || filter == .video }
     private var showsImage: Bool { filter == .all || filter == .image }
 
+    /// 隐藏分组下的离线书籍、音乐、视频与图库内容不在列表中显示。
+    private var contentFilter: GroupLockContentFilter {
+        GroupLockContentFilter(books: library.books)
+    }
+
+    private var visibleAudioEntries: [AudioCacheEntry] {
+        let filter = contentFilter
+        return audioEntries.filter { entry in
+            let bookURL = entry.key.split(separator: "|", maxSplits: 1).first.map(String.init)
+            return !filter.isHidden(origin: nil, bookURL: bookURL, bookName: entry.bookName)
+        }
+    }
+
+    private var visibleVideoRecords: [VideoCacheRecord] {
+        let filter = contentFilter
+        return videoCache.records.filter {
+            !filter.isHidden(origin: $0.origin, bookURL: $0.bookURL, bookName: $0.bookName)
+        }
+    }
+
+    private var visibleAudioTasks: [AudioCacheTask] {
+        let filter = contentFilter
+        return audioCache.tasks.filter { task in
+            let bookURL = task.key.split(separator: "|", maxSplits: 1).first.map(String.init)
+            return !filter.isHidden(origin: nil, bookURL: bookURL, bookName: task.bookName)
+        }
+    }
+
+    private var visibleVideoTasks: [VideoCacheTask] {
+        let filter = contentFilter
+        return videoCache.tasks.filter {
+            !filter.isHidden(origin: nil, bookURL: $0.bookURL, bookName: $0.bookName)
+        }
+    }
+
+    private var visibleImageFolders: [MediaFolder] {
+        let filter = contentFilter
+        return mediaLibrary.folders(for: .image).filter { folder in
+            !filter.isFolderHidden(folder, items: mediaLibrary.items(inFolder: folder.id))
+        }
+    }
+
+    private func visibleMediaCount(_ kind: MediaCollectionKind) -> Int {
+        let filter = contentFilter
+        return mediaLibrary.allItems(kind: kind).filter { !filter.isHidden($0) }.count
+    }
+
     var body: some View {
         List {
             Section {
@@ -150,17 +198,17 @@ struct OfflineBooksView: View {
                 NavigationLink {
                     MediaCollectionHomeView(kind: .music)
                 } label: {
-                    mediaCenterLabel("音乐歌单", icon: "music.note.list", count: mediaLibrary.allItems(kind: .music).count)
+                    mediaCenterLabel("音乐歌单", icon: "music.note.list", count: visibleMediaCount(.music))
                 }
                 NavigationLink {
                     MediaCollectionHomeView(kind: .video)
                 } label: {
-                    mediaCenterLabel("视频播放单", icon: "play.rectangle.on.rectangle", count: mediaLibrary.allItems(kind: .video).count)
+                    mediaCenterLabel("视频播放单", icon: "play.rectangle.on.rectangle", count: visibleMediaCount(.video))
                 }
                 NavigationLink {
                     MediaCollectionHomeView(kind: .image)
                 } label: {
-                    mediaCenterLabel("图库", icon: "photo.on.rectangle.angled", count: mediaLibrary.allItems(kind: .image).count)
+                    mediaCenterLabel("图库", icon: "photo.on.rectangle.angled", count: visibleMediaCount(.image))
                 }
             }
             if showsOfflineBooks {
@@ -175,44 +223,48 @@ struct OfflineBooksView: View {
                 }
             }
             if showsMusic {
-                if !audioCache.tasks.isEmpty {
-                    Section("音乐缓存任务（\(audioCache.tasks.count)）") {
-                        ForEach(audioCache.tasks) { task in
+                let tasks = visibleAudioTasks
+                let entries = visibleAudioEntries
+                if !tasks.isEmpty {
+                    Section("音乐缓存任务（\(tasks.count)）") {
+                        ForEach(tasks) { task in
                             audioTaskRow(task)
                         }
                     }
                 }
-                Section("音乐缓存（\(audioEntries.count)）") {
-                    if audioEntries.isEmpty && audioCache.tasks.isEmpty {
+                Section("音乐缓存（\(entries.count)）") {
+                    if entries.isEmpty && tasks.isEmpty {
                         Text("还没有缓存的音乐，在音乐播放页点缓存后会记录在这里。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(audioEntries) { entry in
+                    ForEach(entries) { entry in
                         audioRow(entry)
                     }
                 }
             }
             if showsVideo {
-                if !videoCache.tasks.isEmpty {
-                    Section("视频缓存任务（\(videoCache.tasks.count)）") {
-                        ForEach(videoCache.tasks) { task in
+                let tasks = visibleVideoTasks
+                let records = visibleVideoRecords
+                if !tasks.isEmpty {
+                    Section("视频缓存任务（\(tasks.count)）") {
+                        ForEach(tasks) { task in
                             videoTaskRow(task)
                         }
                     }
                 }
-                Section("视频缓存（\(videoCache.records.count)）") {
-                    if videoCache.records.isEmpty && videoCache.tasks.isEmpty {
+                Section("视频缓存（\(records.count)）") {
+                    if records.isEmpty && tasks.isEmpty {
                         Text("还没有缓存的视频，在视频播放页右上角菜单点「缓存本集」。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(videoCache.records) { record in
+                    ForEach(records) { record in
                         videoRow(record)
                     }
                 }
             }
             if showsImage {
-                Section("图片缓存 · 图库文件夹（\(mediaLibrary.folders(for: .image).count)）") {
-                    let folders = mediaLibrary.folders(for: .image)
+                let folders = visibleImageFolders
+                Section("图片缓存 · 图库文件夹（\(folders.count)）") {
                     ForEach(folders) { folder in
                         galleryRow(folder)
                     }
@@ -228,7 +280,8 @@ struct OfflineBooksView: View {
                         Text("全书").tag(OfflineEditions.Scope.wholeBook)
                     }
                     let available = library.books.filter { book in
-                        sources.sources.contains { $0.id == book.origin && $0.enabled && [0, 2].contains($0.bookSourceType) }
+                        !groupLocks.isSourceLocked(book.origin)
+                            && sources.sources.contains { $0.id == book.origin && $0.enabled && [0, 2].contains($0.bookSourceType) }
                     }
                     if available.isEmpty { Text("书架中没有可下载的文字书或漫画。") }
                     ForEach(available) { book in
@@ -310,10 +363,14 @@ struct OfflineBooksView: View {
     }
 
     private var filteredProgress: [OfflineEditionProgress] {
-        switch filter {
-        case .text: progress.filter { !isComic($0) }
-        case .comic: progress.filter { isComic($0) }
-        default: progress
+        let filter = contentFilter
+        let visible = progress.filter {
+            !filter.isHidden(origin: nil, bookURL: $0.id, bookName: $0.title)
+        }
+        switch self.filter {
+        case .text: return visible.filter { !isComic($0) }
+        case .comic: return visible.filter { isComic($0) }
+        default: return visible
         }
     }
 

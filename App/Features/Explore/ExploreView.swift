@@ -12,6 +12,8 @@ struct ExploreView: View {
     @State private var scrollBar = DraggableScrollBarModel()
     // 发现页按书源分组展示：默认全部展开，点分组标题可收起/展开。
     @State private var collapsedExploreGroups: Set<String> = []
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
+    @State private var lockPrompt: GroupLockPrompt?
 
     private var exploreEntries: [SourceCatalogIndex.Entry] {
         sourceLibrary.catalogIndex.exploreEntries
@@ -55,10 +57,11 @@ struct ExploreView: View {
                         let positions = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
                         LazyVStack(spacing: 12) {
                             ForEach(groups) { group in
+                                let locked = groupLocks.isGroupLocked(group.id)
                                 VStack(spacing: 8) {
-                                    exploreGroupHeader(group)
-                                    if !collapsedExploreGroups.contains(group.id) {
-                                        ForEach(group.entries) { entry in
+                                    exploreGroupHeader(group, locked: locked)
+                                    if !locked, !collapsedExploreGroups.contains(group.id) {
+                                        ForEach(group.entries.filter { !groupLocks.isSourceLocked($0.id) }) { entry in
                                             exploreSourceButton(entry, position: positions[entry.id] ?? 0)
                                         }
                                     }
@@ -119,6 +122,9 @@ struct ExploreView: View {
             }
             .environmentObject(sourceLibrary)
         }
+        .sheet(item: $lockPrompt) { prompt in
+            GroupLockPromptSheet(prompt: prompt)
+        }
         .overlay {
             if let entry = pendingDeletion {
                 deleteConfirmation(for: entry)
@@ -127,34 +133,49 @@ struct ExploreView: View {
         .navigationBarHidden(true)
     }
 
-    private func exploreGroupHeader(_ group: ExploreSourceGroup) -> some View {
-        let collapsed = collapsedExploreGroups.contains(group.id)
+    private func exploreGroupHeader(_ group: ExploreSourceGroup, locked: Bool) -> some View {
+        let collapsed = !locked && collapsedExploreGroups.contains(group.id)
+        let visibleCount = group.entries.filter { !groupLocks.isSourceLocked($0.id) }.count
         return Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
-                if collapsed { collapsedExploreGroups.remove(group.id) }
-                else { collapsedExploreGroups.insert(group.id) }
+            if locked {
+                lockPrompt = .unlock(group: group.title)
+            } else {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+                    if collapsed { collapsedExploreGroups.remove(group.id) }
+                    else { collapsedExploreGroups.insert(group.id) }
+                }
             }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: collapsed ? "folder" : "folder.fill")
+                Image(systemName: locked ? "lock.fill" : (collapsed ? "folder" : "folder.fill"))
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ReadingTheme.accent)
+                    .foregroundStyle(locked ? ReadingTheme.coral : ReadingTheme.accent)
                     .frame(width: 26, height: 26)
-                    .background(ReadingTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background((locked ? ReadingTheme.coral : ReadingTheme.accent).opacity(0.12),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Text(group.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ReadingTheme.ink)
                     .lineLimit(1)
-                Text("\(group.entries.count)")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(ReadingTheme.groupedCanvas, in: Capsule())
+                if locked {
+                    Text("已隐藏")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(ReadingTheme.groupedCanvas, in: Capsule())
+                } else {
+                    Text("\(visibleCount)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(ReadingTheme.groupedCanvas, in: Capsule())
+                }
                 Spacer(minLength: 8)
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                Image(systemName: locked ? "lock.fill" : (collapsed ? "chevron.right" : "chevron.down"))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ReadingTheme.ink.opacity(0.5))
+                    .foregroundStyle(locked ? ReadingTheme.coral : ReadingTheme.ink.opacity(0.5))
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 46)
@@ -166,10 +187,65 @@ struct ExploreView: View {
             .contentShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(group.title)分组，\(group.entries.count) 个书源")
-        .accessibilityValue(collapsed ? "已收起" : "已展开")
-        .accessibilityHint(collapsed ? "轻点展开分组" : "轻点收起分组")
+        .contextMenu { exploreGroupMenu(group, locked: locked) }
+        .accessibilityLabel(locked ? "\(group.title)分组，已隐藏" : "\(group.title)分组，\(visibleCount) 个书源")
+        .accessibilityValue(locked ? "已隐藏" : (collapsed ? "已收起" : "已展开"))
+        .accessibilityHint(locked ? "轻点输入密码解锁分组" : (collapsed ? "轻点展开分组" : "轻点收起分组，长按可隐藏分组"))
         .accessibilityIdentifier("explore.group.\(group.id)")
+    }
+
+    /// 分组文件夹长按菜单：隐藏 / 解锁 / 修改密码 / 取消隐藏。
+    @ViewBuilder
+    private func exploreGroupMenu(_ group: ExploreSourceGroup, locked: Bool) -> some View {
+        let hasPassword = groupLocks.hasPassword(for: group.title)
+        if !hasPassword {
+            Button {
+                lockPrompt = .setPassword(group: group.title)
+            } label: {
+                Label("隐藏", systemImage: "eye.slash")
+            }
+            .accessibilityIdentifier("explore.group.action.hide")
+        } else if locked {
+            Button {
+                lockPrompt = .unlock(group: group.title)
+            } label: {
+                Label("解锁", systemImage: "lock.open")
+            }
+            .accessibilityIdentifier("explore.group.action.unlock")
+            Button {
+                lockPrompt = .changePassword(group: group.title)
+            } label: {
+                Label("修改密码", systemImage: "key")
+            }
+            Divider()
+            Button(role: .destructive) {
+                lockPrompt = .removeLock(group: group.title)
+            } label: {
+                Label("取消隐藏", systemImage: "eye")
+            }
+            .accessibilityIdentifier("explore.group.action.removeLock")
+        } else {
+            Button {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                    groupLocks.lockGroup(group.title)
+                }
+            } label: {
+                Label("重新隐藏", systemImage: "eye.slash")
+            }
+            .accessibilityIdentifier("explore.group.action.hide")
+            Button {
+                lockPrompt = .changePassword(group: group.title)
+            } label: {
+                Label("修改密码", systemImage: "key")
+            }
+            Divider()
+            Button(role: .destructive) {
+                lockPrompt = .removeLock(group: group.title)
+            } label: {
+                Label("取消隐藏", systemImage: "eye")
+            }
+            .accessibilityIdentifier("explore.group.action.removeLock")
+        }
     }
 
     private func exploreSourceButton(_ entry: SourceCatalogIndex.Entry, position: Int) -> some View {
@@ -266,11 +342,18 @@ struct ExploreView: View {
     @ViewBuilder
     private func sourceMenu(for entry: SourceCatalogIndex.Entry) -> some View {
         Button {
-            Task { await sourceLibrary.pinToTop(sourceID: entry.id) }
+            Task {
+                if entry.isPinned {
+                    await sourceLibrary.unpinFromTop(sourceID: entry.id)
+                } else {
+                    await sourceLibrary.pinToTop(sourceID: entry.id)
+                }
+            }
         } label: {
-            Label("置顶", systemImage: "arrow.up.to.line")
+            Label(entry.isPinned ? "取消置顶" : "置顶",
+                  systemImage: entry.isPinned ? "pin.slash" : "arrow.up.to.line")
         }
-        .accessibilityIdentifier("explore.action.pin")
+        .accessibilityIdentifier(entry.isPinned ? "explore.action.unpin" : "explore.action.pin")
         Button {
             editingSource = sourceLibrary.source(id: entry.id)
         } label: {

@@ -1,0 +1,110 @@
+import Foundation
+import Testing
+@testable import LegadoCore
+
+@MainActor
+struct SourceGroupLockStoreTests {
+    private func makeDefaults() -> UserDefaults {
+        let suite = "SourceGroupLockStoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    @Test func groupPasswordsAreIndependentAndSurviveRelaunch() throws {
+        let defaults = makeDefaults()
+        let store = SourceGroupLockStore(defaults: defaults)
+        try store.setPassword("test-1111", for: "测试")
+        try store.setPassword("other-2222", for: "其他")
+
+        #expect(store.isGroupLocked("测试"))
+        #expect(store.isGroupLocked("其他"))
+        #expect(store.hasPassword(for: "测试"))
+        #expect(!store.verifyPassword("test-1111", for: "其他"))
+        #expect(!store.unlock("测试", password: "other-2222"))
+        #expect(store.isGroupLocked("测试"))
+
+        #expect(store.unlock("测试", password: "test-1111"))
+        #expect(!store.isGroupLocked("测试"))
+        #expect(store.isGroupLocked("其他"))
+        #expect(store.hiddenGroups == ["其他"])
+
+        // 模拟重新进入 App：内存中的解锁状态清空，密码仍然保留。
+        let relaunched = SourceGroupLockStore(defaults: defaults)
+        #expect(relaunched.isGroupLocked("测试"))
+        #expect(relaunched.isGroupLocked("其他"))
+        #expect(relaunched.unlock("其他", password: "other-2222"))
+
+        // 一键上锁清除本次会话的全部解锁状态。
+        relaunched.lockAll()
+        #expect(relaunched.isGroupLocked("其他"))
+        #expect(relaunched.unlock("测试", password: "test-1111"))
+        #expect(!relaunched.isGroupLocked("测试"))
+        relaunched.lockGroup("测试")
+        #expect(relaunched.isGroupLocked("测试"))
+
+        relaunched.removeLock(for: "测试")
+        #expect(!relaunched.hasPassword(for: "测试"))
+        #expect(!relaunched.isGroupLocked("测试"))
+    }
+
+    @Test func shortPasswordIsRejected() {
+        let store = SourceGroupLockStore(defaults: makeDefaults())
+        #expect(throws: SourceGroupLockError.self) {
+            try store.setPassword("123", for: "测试")
+        }
+        #expect(!store.hasPassword(for: "测试"))
+    }
+
+    @Test func sourceGroupsMapToLockedState() throws {
+        let store = SourceGroupLockStore(defaults: makeDefaults())
+        store.updateSourceGroups([
+            "source-a": ["测试", "连载"],
+            "source-b": ["其他"],
+            "source-c": []
+        ])
+        try store.setPassword("test-1111", for: "测试")
+
+        #expect(store.isSourceLocked("source-a"))
+        #expect(!store.isSourceLocked("source-b"))
+        #expect(!store.isSourceLocked("source-c"))
+        #expect(!store.isSourceLocked("local"))
+
+        #expect(store.unlock("测试", password: "test-1111"))
+        #expect(!store.isSourceLocked("source-a"))
+
+        // 未分组书源使用「未分组」作为锁键。
+        try store.setPassword("ungroup-3", for: "")
+        #expect(store.isSourceLocked("source-c"))
+        #expect(!store.isSourceLocked("source-b"))
+    }
+
+    @Test func galleryCacheRecordsBookOrigin() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MediaLibraryStore(root: root)
+        store.loadIfNeeded()
+        let folder = try store.createFolder(kind: .image, name: "缓存漫画")
+        let item = try store.storeImage(
+            data: Data([0x89, 0x50, 0x4E, 0x47]), preferredName: "page.png", title: "第 1 话 · 1",
+            folderID: folder.id, bookURL: "https://example.com/book/1", bookName: "缓存漫画",
+            origin: "https://example.com"
+        )
+        #expect(item.bookURL == "https://example.com/book/1")
+        #expect(item.bookName == "缓存漫画")
+        #expect(item.origin == "https://example.com")
+    }
+
+    @Test func readingTimelineExcludesHiddenBooks() {
+        let record = ReadRecord(
+            deviceId: "device",
+            bookName: "隐藏书",
+            readTime: 60_000,
+            lastRead: 1_700_000_000_000,
+            dailyReadTimes: ["2023-11-15": 60_000]
+        )
+        let service = ReadingActivityService()
+        #expect(service.timelineDays([record]).count == 1)
+        #expect(service.timelineDays([record], excludingBookNames: ["隐藏书"]).isEmpty)
+    }
+}

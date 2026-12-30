@@ -1132,6 +1132,7 @@ private struct AppSidebarPanel: View {
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
     @ObservedObject private var mediaHub = BackgroundMediaHub.shared
     @ObservedObject private var listening = ListeningSessionManager.shared
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @AppStorage(SidebarPreferences.showNetworkKey) private var showNetwork = true
     @AppStorage(SidebarPreferences.showCPUKey) private var showCPU = true
     @AppStorage(SidebarPreferences.showMemoryKey) private var showMemory = true
@@ -1160,6 +1161,7 @@ private struct AppSidebarPanel: View {
                         metricsSection
                     }
                     moduleSection
+                    lockSection
                     if module == .reader, showMedia {
                         SidebarMediaSection(
                             mediaHub: mediaHub,
@@ -1328,6 +1330,47 @@ private struct AppSidebarPanel: View {
                     }
                 }
             }
+            .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    /// 隐私锁定：显示分组隐藏状态，并提供一键上锁重新隐藏全部已加密分组。
+    private var lockSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("隐私锁定", icon: "lock.shield")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: groupLocks.hasHiddenGroup ? "lock.fill" : "lock.open")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(groupLocks.hasHiddenGroup ? ReadingTheme.coral : ReadingTheme.accent)
+                    Text(groupLocks.hasAnyProtectedGroup
+                         ? "已隐藏 \(groupLocks.hiddenGroups.count) 个分组 · 共加密 \(groupLocks.protectedGroups.count) 个"
+                         : "未设置隐藏分组")
+                        .font(.caption)
+                        .foregroundStyle(ReadingTheme.ink)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        groupLocks.lockAll()
+                    }
+                } label: {
+                    Label("一键上锁", systemImage: "lock.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ReadingTheme.onAccent)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background(ReadingTheme.accentFill, in: Capsule())
+                        .opacity(groupLocks.hasAnyProtectedGroup ? 1 : 0.45)
+                }
+                .buttonStyle(.plain)
+                .disabled(!groupLocks.hasAnyProtectedGroup)
+                .accessibilityLabel("一键上锁")
+                .accessibilityHint("重新隐藏所有已加密的书源分组，需要再次输入密码才能查看")
+                .accessibilityIdentifier("sidebar.lockAll")
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(ReadingTheme.groupedCanvas.opacity(0.78), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }

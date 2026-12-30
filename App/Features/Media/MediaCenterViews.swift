@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -5,6 +6,62 @@ import UniformTypeIdentifiers
 #if SWIFT_PACKAGE
 import LegadoCore
 #endif
+
+/// 图库缩略图 / 全屏图片缓存：后台解码 + NSCache，避免在 List 行里同步读盘解码导致滚动卡顿。
+@MainActor
+private final class MediaImageCache {
+    static let shared = MediaImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 240
+    }
+
+    func image(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        let key = "\(url.path)|\(Int(maxPixelSize))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let result = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            return UIImage(cgImage: cgImage)
+        }.value
+        if let result { cache.setObject(result, forKey: key) }
+        return result
+    }
+}
+
+private struct MediaThumbnailView: View {
+    let url: URL
+    var size: CGFloat = 44
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Rectangle().fill(ReadingTheme.groupedCanvas)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .task(id: url.path) {
+            let loaded = await MediaImageCache.shared.image(for: url, maxPixelSize: size * 3)
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
+    }
+}
 
 /// 媒体类型小标签：在离线列表里区分文字、漫画、音乐、视频与图片。
 struct MediaTypeTag: View {
@@ -304,7 +361,9 @@ struct MediaCollectionHomeView: View {
     let kind: MediaCollectionKind
     var showsCloseButton: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var library: BookLibraryModel
     @ObservedObject private var store = MediaLibraryStore.shared
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @State private var showsNewFolder = false
     @State private var newFolderName = ""
     @State private var renaming: MediaFolder?
@@ -316,9 +375,12 @@ struct MediaCollectionHomeView: View {
     var body: some View {
         List {
             Section {
-                let folders = store.folders(for: kind)
+                let folders = visibleFolders
                 if folders.isEmpty {
-                    Text("还没有文件夹，点右上角「+」新建一个。").foregroundStyle(.secondary)
+                    Text(groupLocks.hasHiddenGroup
+                         ? "文件夹中的内容属于已隐藏的书源分组，解锁后才会显示。"
+                         : "还没有文件夹，点右上角「+」新建一个。")
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(folders) { folder in
                     NavigationLink {
@@ -401,8 +463,21 @@ struct MediaCollectionHomeView: View {
         }
     }
 
+    /// 隐藏分组下的条目与只含隐藏条目的文件夹不显示；空文件夹与本地文件保持显示。
+    private var visibleFolders: [MediaFolder] {
+        let filter = GroupLockContentFilter(books: library.books)
+        return store.folders(for: kind).filter { folder in
+            !filter.isFolderHidden(folder, items: store.items(inFolder: folder.id))
+        }
+    }
+
+    private func visibleItems(in folderID: String) -> [MediaItem] {
+        let filter = GroupLockContentFilter(books: library.books)
+        return store.items(inFolder: folderID).filter { !filter.isHidden($0) }
+    }
+
     private func folderRow(_ folder: MediaFolder) -> some View {
-        let items = store.items(inFolder: folder.id)
+        let items = visibleItems(in: folder.id)
         let pinned = items.filter(\.isPinned).count
         return HStack(spacing: 12) {
             Image(systemName: folder.isPinned ? "pin.fill" : kind.systemImage)
@@ -489,6 +564,7 @@ struct MediaFolderDetailView: View {
     @EnvironmentObject private var sources: SourceLibraryModel
     @ObservedObject private var store = MediaLibraryStore.shared
     @ObservedObject private var videoCache = VideoCacheStore.shared
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
 
     @State private var showsFileImporter = false
     @State private var showsImageCachePicker = false
@@ -510,7 +586,10 @@ struct MediaFolderDetailView: View {
     }
 
     var body: some View {
-        let items = store.items(inFolder: folderID)
+        let allItems = store.items(inFolder: folderID)
+        let filter = GroupLockContentFilter(books: library.books)
+        let items = allItems.filter { !filter.isHidden($0) }
+        let hasHiddenItems = items.count < allItems.count
         List {
             if let busyMessage {
                 Section {
@@ -537,7 +616,10 @@ struct MediaFolderDetailView: View {
             }
             Section("条目（\(items.count)）") {
                 if items.isEmpty {
-                    Text(emptyHint).foregroundStyle(.secondary)
+                    Text(hasHiddenItems
+                         ? "该文件夹中的内容属于已隐藏的书源分组，输入密码解锁后才会显示。"
+                         : emptyHint)
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(items) { item in
                     itemRow(item)
@@ -675,11 +757,8 @@ struct MediaFolderDetailView: View {
                     }
                 }
                 Spacer()
-                if kind == .image, let url = store.localFileURL(for: item), let image = UIImage(contentsOfFile: url.path) {
-                    Image(uiImage: image)
-                        .resizable().scaledToFill()
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if kind == .image, let url = store.localFileURL(for: item) {
+                    MediaThumbnailView(url: url)
                 }
             }
             .contentShape(Rectangle())
@@ -838,12 +917,14 @@ private struct GalleryBookPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: BookLibraryModel
     @EnvironmentObject private var sources: SourceLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
 
     var body: some View {
         let books = library.books.filter { book in
-            sources.sources.contains { source in
-                source.id == book.origin && source.enabled && (source.bookSourceType == 2 || book.type == 2)
-            }
+            !groupLocks.isSourceLocked(book.origin)
+                && sources.sources.contains { source in
+                    source.id == book.origin && source.enabled && (source.bookSourceType == 2 || book.type == 2)
+                }
         }
         ReadingNavigationStack {
             List {
@@ -877,20 +958,30 @@ struct MediaImageViewerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var exportRoute: MediaExportRoute?
     @State private var message: String?
+    @State private var image: UIImage?
 
     var body: some View {
         ReadingNavigationStack {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if let url = MediaLibraryStore.shared.localFileURL(for: item),
-                   let image = UIImage(contentsOfFile: url.path) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
+                if let url = MediaLibraryStore.shared.localFileURL(for: item) {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        ProgressView()
+                            .tint(.white)
+                    }
                 } else {
                     Text("图片文件不存在，可能已被清理。")
                         .foregroundStyle(.white.opacity(0.8))
                 }
+            }
+            .task(id: item.id) {
+                guard let url = MediaLibraryStore.shared.localFileURL(for: item) else { return }
+                let pixelSize = max(UIScreen.main.bounds.width, UIScreen.main.bounds.height) * UIScreen.main.scale
+                image = await MediaImageCache.shared.image(for: url, maxPixelSize: pixelSize)
             }
             .navigationTitle(item.title)
             .navigationBarTitleDisplayMode(.inline)

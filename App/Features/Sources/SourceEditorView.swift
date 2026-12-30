@@ -58,15 +58,28 @@ struct SourceEditorView: View {
                         else if let section = currentSection {
                             Section(section.title) {
                                 ForEach(section.fields) { field in
-                                    NavigationLink {
-                                        RuleCodeFieldView(title: field.title, path: field.path, text: string(field.path),
-                                                          language: field.isJavaScript ? .javascript : .rule, help: field.help)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            Text(field.title)
-                                            let preview = document.value(at: field.path)?.stringValue
-                                            Text((preview?.isEmpty == false ? preview : nil) ?? field.path)
-                                                .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                                    if field.path == "bookSourceGroup" {
+                                        NavigationLink {
+                                            SourceGroupSelectionView(selected: groupSelection)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(field.title)
+                                                let preview = document.value(at: field.path)?.stringValue
+                                                Text((preview?.isEmpty == false ? preview : nil) ?? "未分组（点击选择分组）")
+                                                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                                            }
+                                        }
+                                    } else {
+                                        NavigationLink {
+                                            RuleCodeFieldView(title: field.title, path: field.path, text: string(field.path),
+                                                              language: field.isJavaScript ? .javascript : .rule, help: field.help)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(field.title)
+                                                let preview = document.value(at: field.path)?.stringValue
+                                                Text((preview?.isEmpty == false ? preview : nil) ?? field.path)
+                                                    .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                                            }
                                         }
                                     }
                                 }
@@ -154,6 +167,14 @@ struct SourceEditorView: View {
                 }
             }
         }
+    }
+
+    /// 分组字段与分组选择器双向绑定：多选后按书源规则用逗号拼回 bookSourceGroup。
+    private var groupSelection: Binding<[String]> {
+        Binding(
+            get: { BookSource.parseGroups(document.value(at: "bookSourceGroup")?.stringValue) },
+            set: { document.set($0.isEmpty ? nil : .string(BookSource.joinGroups($0)), at: "bookSourceGroup") }
+        )
     }
 
     private func string(_ path: String) -> Binding<String> {

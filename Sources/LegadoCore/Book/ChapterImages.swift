@@ -180,6 +180,14 @@ public struct ChapterImageLoader: Sendable {
         guard !response.data.isEmpty else { throw ChapterImageError.emptyImage }
         return response.data
     }
+
+    /// 返回已落盘的离线章节图片地址，用于预读尺寸与预加载；未缓存时返回 nil。
+    public func cachedFileURL(_ address: String, source: BookSource, book: Book, chapter: BookChapter,
+                              offlineFiles: OfflineEditionFiles = .live) -> URL? {
+        guard ComicArchiveBook.entryPath(fromImageAddress: address) == nil else { return nil }
+        let file = offlineFiles.imageFile(address, book: book, chapter: chapter, source: source)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
 }
 
 /// Source ranges are UTF-16 offsets in the cached chapter, including its HTML.

@@ -269,9 +269,13 @@ public struct ReadingActivityService: Sendable {
         _ records: [ReadRecord],
         dayKey: String? = nil,
         searchKey: String = "",
+        excludingBookNames: Set<String> = [],
         calendar: Calendar = .current
     ) -> [ReadingTimelineDay] {
         let query = searchKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredRecords = excludingBookNames.isEmpty
+            ? records
+            : records.filter { !excludingBookNames.contains($0.bookName) }
         var items = [String: ReadingTimelineItem]()
         // Imported daily and chapter counters are validated separately.
         // Their combined total can exceed either counter on a mixed day.
@@ -279,7 +283,7 @@ public struct ReadingActivityService: Sendable {
             let (sum, overflow) = first.addingReportingOverflow(second)
             return overflow ? .max : sum
         }
-        for record in records {
+        for record in filteredRecords {
             let bookMatches = query.isEmpty || record.bookName.localizedCaseInsensitiveContains(query)
             func add(day: String, index: Int?, title: String?, time: Int64, lastRead: Int64) {
                 let id = "\(day)|\(record.bookName.utf8.count):\(record.bookName)|\(index ?? -1)|\(title ?? "")"

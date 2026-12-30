@@ -74,11 +74,18 @@ struct ReaderComicView: UIViewRepresentable {
         private var elapsed: TimeInterval = 0
         private var remainder: CGFloat = 0
         private let images = NSCache<NSString, UIImage>()
+        private struct InflightImage {
+            let id = UUID()
+            let task: Task<UIImage, Error>
+        }
+        private var inflight: [String: InflightImage] = [:]
+        private var ratioPreloadTask: Task<Void, Never>?
 
         init(_ owner: ReaderComicView) {
             self.owner = owner
             super.init()
-            images.totalCostLimit = 48 * 1024 * 1024
+            // 缓存更多已解码页面，来回翻页时无需重新读取与解码。
+            images.totalCostLimit = 160 * 1024 * 1024
         }
 
         func update(_ next: ReaderComicView, in viewport: ComicViewport) {
@@ -98,6 +105,8 @@ struct ReaderComicView: UIViewRepresentable {
                 }
                 ratios = [:]
                 if chapterChanged { lastPublished = nil }
+                ratioPreloadTask?.cancel()
+                cancelInflight()
             }
             if reload || newJump {
                 restorePosition = newJump ? next.jumpPosition : lastPublished?.position ?? next.requestedPosition
@@ -112,6 +121,7 @@ struct ReaderComicView: UIViewRepresentable {
                 pager?.backgroundColor = next.background
                 table?.reloadData()
                 pager?.reloadData()
+                preloadCachedRatios()
             }
             if reload || newJump {
                 DispatchQueue.main.async { [weak self] in self?.restore() }
@@ -171,6 +181,10 @@ struct ReaderComicView: UIViewRepresentable {
 
         func stop() {
             stopClock()
+            ratioPreloadTask?.cancel()
+            ratioPreloadTask = nil
+            cancelInflight()
+            images.removeAllObjects()
             table?.delegate = nil
             table?.dataSource = nil
             pager?.delegate = nil
@@ -292,32 +306,25 @@ struct ReaderComicView: UIViewRepresentable {
             artwork.setRetryVisible(false)
             artwork.caption.text = nil
             let source = owner.source, book = owner.book, chapter = owner.chapter
-            let key = "\(source.id)|\(chapter.url)|\(address)" as NSString
-            if let image = images.object(forKey: key) {
+            let key = "\(source.id)|\(chapter.url)|\(address)"
+            if let image = images.object(forKey: key as NSString) {
                 artwork.show(image)
                 updateSize(image, row: row)
+                prefetchNeighbors(of: row)
                 return
             }
             artwork.spinner.startAnimating()
             artwork.task = Task { [weak self, weak artwork] in
+                guard let self else { return }
                 do {
-                    let data = try await ChapterImageLoader().load(address, source: source, book: book, chapter: chapter)
-                    let image = try await Task.detached(priority: .userInitiated) {
-                        try Task.checkCancellation()
-                        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-                              let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                kCGImageSourceCreateThumbnailWithTransform: true,
-                                kCGImageSourceThumbnailMaxPixelSize: 4096,
-                                kCGImageSourceShouldCacheImmediately: true
-                              ] as CFDictionary) else { throw ChapterImageError.emptyImage }
-                        return UIImage(cgImage: decoded)
-                    }.value
+                    let image = try await self.imageTask(
+                        for: address, key: key, source: source, book: book, chapter: chapter
+                    ).task.value
                     try Task.checkCancellation()
-                    guard let self, let artwork, self.owner.chapter.id == chapter.id else { return }
-                    self.images.setObject(image, forKey: key, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
+                    guard let artwork, self.owner.chapter.id == chapter.id else { return }
                     artwork.show(image)
                     self.updateSize(image, row: row)
+                    self.prefetchNeighbors(of: row)
                 } catch {
                     guard !Task.isCancelled, let artwork else { return }
                     artwork.spinner.stopAnimating()
@@ -325,6 +332,156 @@ struct ReaderComicView: UIViewRepresentable {
                     artwork.setRetryVisible(true)
                 }
             }
+        }
+
+        /// 共享的同页加载任务：可见页与预加载复用同一次读取与解码，避免重复加载。
+        private func imageTask(
+            for address: String, key: String, source: BookSource, book: Book, chapter: BookChapter
+        ) -> InflightImage {
+            if let existing = inflight[key] { return existing }
+            let task = Task<UIImage, Error> { [weak self] in
+                let data = try await ChapterImageLoader().load(address, source: source, book: book, chapter: chapter)
+                let image = try await Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try Self.decodeImage(data)
+                }.value
+                try Task.checkCancellation()
+                self?.store(image, forKey: key)
+                return image
+            }
+            let entry = InflightImage(task: task)
+            inflight[key] = entry
+            let entryID = entry.id
+            Task { [weak self] in
+                _ = try? await task.value
+                guard let self, self.inflight[key]?.id == entryID else { return }
+                self.inflight.removeValue(forKey: key)
+            }
+            return entry
+        }
+
+        private func cancelInflight() {
+            for entry in inflight.values { entry.task.cancel() }
+            inflight.removeAll()
+        }
+
+        private func store(_ image: UIImage, forKey key: String) {
+            let cost = (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0)
+            images.setObject(image, forKey: key as NSString, cost: max(cost, 1))
+        }
+
+        private nonisolated static func decodeImage(_ data: Data) throws -> UIImage {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 4096,
+                    kCGImageSourceShouldCacheImmediately: true
+                  ] as CFDictionary) else { throw ChapterImageError.emptyImage }
+            return UIImage(cgImage: decoded)
+        }
+
+        private func imageAddress(at row: Int) -> String? {
+            guard owner.blocks.indices.contains(row),
+                  case .image(let address) = owner.blocks[row].content else { return nil }
+            return address
+        }
+
+        /// 预加载当前页前后的相邻图片，已解码结果写入缓存，滑动翻页时可直接显示。
+        private func prefetchNeighbors(of row: Int) {
+            var targetRows: [Int] = []
+            if table != nil {
+                targetRows = [row + 1, row + 2].filter { owner.blocks.indices.contains($0) }
+            } else if pager != nil {
+                let pageNumber = pageByRow[row]
+                guard pageNumber > 0, pageNumber <= imageRows.count else { return }
+                let page = mappedIndex(pageNumber - 1)
+                for offset in [-1, 1, 2] {
+                    let nextPage = page + offset
+                    guard imageRows.indices.contains(nextPage) else { continue }
+                    targetRows.append(imageRows[mappedIndex(nextPage)])
+                }
+            }
+            guard !targetRows.isEmpty else { return }
+            let source = owner.source, book = owner.book, chapter = owner.chapter
+            for targetRow in targetRows {
+                guard let address = imageAddress(at: targetRow) else { continue }
+                let key = "\(source.id)|\(chapter.url)|\(address)"
+                if images.object(forKey: key as NSString) != nil || inflight[key] != nil { continue }
+                let task = imageTask(for: address, key: key, source: source, book: book, chapter: chapter).task
+                Task { _ = try? await task.value }
+            }
+        }
+
+        /// 加载章节后提前读取已缓存离线图片的宽高比，避免纵向滚动时行高逐张跳动。
+        private func preloadCachedRatios() {
+            ratioPreloadTask?.cancel()
+            guard let table else { return }
+            let source = owner.source, book = owner.book, chapter = owner.chapter
+            let blocks = owner.blocks
+            let rows = imageRows
+            let addresses: [(row: Int, address: String)] = rows.compactMap { row in
+                guard blocks.indices.contains(row), case .image(let address) = blocks[row].content else { return nil }
+                return (row, address)
+            }
+            guard !addresses.isEmpty else { return }
+            ratioPreloadTask = Task { [weak self] in
+                let found = await Self.cachedImageRatios(
+                    addresses: addresses, source: source, book: book, chapter: chapter
+                )
+                guard !Task.isCancelled, let self, self.owner.chapter.id == chapter.id, self.table === table else { return }
+                var changed = false
+                for (row, ratio) in found where self.ratios[row] != ratio {
+                    self.ratios[row] = ratio
+                    changed = true
+                }
+                guard changed else { return }
+                let anchor = table.indexPathsForVisibleRows?.first
+                let offset = anchor.map { table.contentOffset.y - table.rectForRow(at: $0).minY } ?? 0
+                UIView.performWithoutAnimation {
+                    table.beginUpdates()
+                    table.endUpdates()
+                    if let anchor, anchor.row < self.owner.blocks.count {
+                        table.contentOffset.y = max(0, min(table.rectForRow(at: anchor).minY + offset,
+                            max(0, table.contentSize.height - table.bounds.height)))
+                    }
+                }
+                self.restore()
+                self.publishPosition()
+            }
+        }
+
+        private nonisolated static func cachedImageRatios(
+            addresses: [(row: Int, address: String)], source: BookSource, book: Book, chapter: BookChapter
+        ) async -> [Int: CGFloat] {
+            let loader = ChapterImageLoader()
+            let offlineFiles = OfflineEditionFiles.live
+            var ratios: [Int: CGFloat] = [:]
+            for item in addresses {
+                if Task.isCancelled { break }
+                guard let url = loader.cachedFileURL(
+                    item.address, source: source, book: book, chapter: chapter, offlineFiles: offlineFiles
+                ) else { continue }
+                if let ratio = ratio(ofImageAt: url) {
+                    ratios[item.row] = ratio
+                }
+            }
+            return ratios
+        }
+
+        private nonisolated static func ratio(ofImageAt url: URL) -> CGFloat? {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 160,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return nil
+            }
+            let width = CGFloat(cgImage.width)
+            return width > 0 ? CGFloat(cgImage.height) / width : nil
         }
 
         private func updateSize(_ image: UIImage, row: Int) {
@@ -352,6 +509,7 @@ struct ReaderComicView: UIViewRepresentable {
 
         func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
             (cell as? ComicRowCell)?.artwork.resumeIfCancelled()
+            prefetchNeighbors(of: indexPath.row)
         }
 
         func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -360,6 +518,8 @@ struct ReaderComicView: UIViewRepresentable {
 
         func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             (cell as? ComicPageCell)?.artwork.resumeIfCancelled()
+            let row = imageRows[mappedIndex(indexPath.item)]
+            prefetchNeighbors(of: row)
         }
 
         func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {

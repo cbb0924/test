@@ -404,7 +404,8 @@ public final class MediaLibraryStore: ObservableObject {
     /// 把图片直接存入指定（或自动创建的同名）图库文件夹。
     @discardableResult
     public func storeImage(data: Data, preferredName: String, title: String, folderID: String? = nil,
-                           folderName: String? = nil) throws -> MediaItem {
+                           folderName: String? = nil, bookURL: String? = nil, bookName: String? = nil,
+                           origin: String? = nil) throws -> MediaItem {
         let targetFolderID: String
         if let folderID, folders.contains(where: { $0.id == folderID }) {
             targetFolderID = folderID
@@ -415,7 +416,8 @@ public final class MediaLibraryStore: ObservableObject {
         }
         let relative = try importImageData(data, preferredName: preferredName)
         return try addItem(kind: .image, folderID: targetFolderID, title: title, subtitle: "",
-                           identity: relative, localFileName: relative)
+                           identity: relative, bookURL: bookURL, bookName: bookName, origin: origin,
+                           localFileName: relative)
     }
 
     public func folder(id: String) -> MediaFolder? {

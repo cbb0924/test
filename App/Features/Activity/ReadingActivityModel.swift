@@ -138,8 +138,10 @@ final class ReadingActivityModel: ObservableObject {
         service.heatmapDays(readRecords, weeks: weeks)
     }
 
-    func timelineDays(dayKey: String? = nil, searchKey: String = "") -> [ReadingTimelineDay] {
-        service.timelineDays(readRecords, dayKey: dayKey, searchKey: searchKey)
+    func timelineDays(dayKey: String? = nil, searchKey: String = "",
+                      excludingBookNames: Set<String> = []) -> [ReadingTimelineDay] {
+        service.timelineDays(readRecords, dayKey: dayKey, searchKey: searchKey,
+                             excludingBookNames: excludingBookNames)
     }
 
     func waitForLibraryWrites() async {

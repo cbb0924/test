@@ -75,7 +75,9 @@ public final class GalleryCacheService {
                     let ext = URL(string: address)?.pathExtension.lowercased() ?? ""
                     let safeExt = ["jpg", "jpeg", "png", "gif", "webp", "heic", "bmp"].contains(ext) ? ext : "jpg"
                     _ = try store.storeImage(data: data, preferredName: "image-\(imageIndex).\(safeExt)",
-                                             title: "\(chapter.title) · \(imageIndex)", folderID: folder.id)
+                                             title: "\(chapter.title) · \(imageIndex)", folderID: folder.id,
+                                             bookURL: book.bookUrl, bookName: book.name,
+                                             origin: book.origin == "local" ? nil : book.origin)
                     saved += 1
                 } catch is CancellationError {
                     throw CancellationError()

@@ -483,6 +483,10 @@ public struct ReadChapterEvent: Codable, Hashable, Identifiable, Sendable {
 public struct ReadRecord: Codable, Hashable, Identifiable, Sendable {
     public var deviceId: String
     public var bookName: String
+    /// 阅读时所属书源地址；旧记录为空，用于按隐藏分组过滤阅读记录与统计。
+    public var origin: String?
+    /// 阅读时所属书籍地址；旧记录为空。
+    public var bookUrl: String?
     public var readTime: Int64
     public var lastRead: Int64
     public var dailyReadTimes: [String: Int64]
@@ -493,6 +497,8 @@ public struct ReadRecord: Codable, Hashable, Identifiable, Sendable {
     public init(
         deviceId: String,
         bookName: String,
+        origin: String? = nil,
+        bookUrl: String? = nil,
         readTime: Int64 = 0,
         lastRead: Int64? = nil,
         dailyReadTimes: [String: Int64] = [:],
@@ -500,6 +506,8 @@ public struct ReadRecord: Codable, Hashable, Identifiable, Sendable {
     ) {
         self.deviceId = deviceId
         self.bookName = bookName
+        self.origin = origin
+        self.bookUrl = bookUrl
         self.readTime = readTime
         self.lastRead = lastRead ?? Int64(Date().timeIntervalSince1970 * 1_000)
         self.dailyReadTimes = dailyReadTimes
@@ -507,13 +515,15 @@ public struct ReadRecord: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case deviceId, bookName, readTime, lastRead, dailyReadTimes, chapterEvents
+        case deviceId, bookName, origin, bookUrl, readTime, lastRead, dailyReadTimes, chapterEvents
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         deviceId = try values.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
         bookName = try values.decodeIfPresent(String.self, forKey: .bookName) ?? ""
+        origin = try values.decodeIfPresent(String.self, forKey: .origin)
+        bookUrl = try values.decodeIfPresent(String.self, forKey: .bookUrl)
         readTime = try values.decodeIfPresent(Int64.self, forKey: .readTime) ?? 0
         lastRead = try values.decodeIfPresent(Int64.self, forKey: .lastRead) ?? 0
         dailyReadTimes = try values.decodeIfPresent([String: Int64].self, forKey: .dailyReadTimes) ?? [:]

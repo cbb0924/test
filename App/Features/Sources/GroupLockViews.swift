@@ -87,9 +87,11 @@ struct GroupLockPromptSheet: View {
                     Button(action: submit) {
                         Text(actionTitle)
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .readingFullHitArea()
                     }
                     .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
                     .foregroundStyle(isDestructive ? Color.red : ReadingTheme.accent)
                     .accessibilityIdentifier("groupLock.submit")
                 }
@@ -262,7 +264,8 @@ struct SourceGroupSelectionView: View {
                                     .foregroundStyle(ReadingTheme.accent)
                             }
                         }
-                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .readingFullHitArea()
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("sourceEditor.group.\(group)")
@@ -278,6 +281,8 @@ struct SourceGroupSelectionView: View {
                         .submitLabel(.done)
                         .onSubmit(addGroup)
                     Button("添加") { addGroup() }
+                        .frame(minWidth: 56, minHeight: 44)
+                        .readingFullHitArea()
                         .disabled(trimmedNewGroup.isEmpty)
                 }
                 if let errorMessage {

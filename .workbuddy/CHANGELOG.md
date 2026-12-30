@@ -2,6 +2,25 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（隐藏分组过滤补齐阅读记录 / 统计 / 搜索 + 侧边栏交互修复 + 按钮整块可点规则）
+
+- **类型**：修复 / 体验优化 / 规则
+- **改动摘要**：
+  1. 阅读记录与统计页隐藏分组过滤补齐：`ReadRecord` 新增可选 `origin`（书源地址）与 `bookUrl` 字段（旧记录缺省为空、向后兼容），`ReadingActivityService.addingReadTime` 支持写入并在旧记录缺少来源时补写；`SourceGroupLockStore.hiddenBookNames(books:records:mediaItems:)` 统一汇总书架书籍、阅读记录来源与媒体库条目对应的隐藏书名；`ReadingHistoryView` 与 `ReadingStatisticsView` 均改用该集合，阅读记录按书籍分组、搜索、时间轴及统计页今日阅读 / 总览 / 热力图 / 单日时间轴摘要全部排除隐藏分组书籍的数据；统计模型新增 `statistics(excludingBookNames:)` 与 `heatmapDays(weeks:excludingBookNames:)`。
+  2. 书源与书籍搜索过滤隐藏分组：`SearchView`（书架首页搜索）新增 `availableSources` 排除隐藏分组书源，`scopedSources`、书源数量、搜索范围展示、范围选择面板与结果列表（`visibleBooks`）同步过滤并在分组隐藏时忽略已选隐藏分组；发现页「搜索书源」`ExploreSourceSearchView` 结果排除隐藏分组下的书源；`SearchScopeSheet` 的分组与书源列表仅展示未隐藏项。
+  3. 侧边栏交互修复：`SidebarHitRegions` 改为 `update(enabled:handle:panel:)` / `contains(_:)`，由 `AppSidebarHost` 在每次布局时同步写入命中区域，并在把手手势结束（点击开合与拖动换边 / 换位置）时立即按最终位置更新，不再依赖 `onChange` 异步回写，解决拖动一次后无法再拖动或点击打开的问题；把手增加 8pt 透明热区并设置 `contentShape`，使贴近边缘点击也能命中；侧边栏关闭、一键上锁、返回 / 设置 / 收起、音乐与朗读快捷按钮补齐 `contentShape` 与更大的点击尺寸，整枚按钮均可点击。
+  4. 解锁弹窗与行内按钮整块可点：`GroupLockPromptSheet` 的解锁 / 隐藏 / 修改密码 / 取消隐藏提交按钮撑满整行（`minHeight: 44` + `readingFullHitArea()`），`SourceGroupSelectionView` 分组行、`SearchScopeSheet` 分组 / 书源行、`SourceManagementView` 已隐藏分组行与多选行、阅读记录日期筛选与搜索提示按钮统一补齐整块命中区域；新增通用修饰符 `(View).readingFullHitArea()`（`DesignSystem.swift`）。
+  5. 项目规则新增「按钮整块可点」：写入 `.workbuddy/RULES.md` 第 3 节，要求所有按钮与可点行（特别是 `.buttonStyle(.plain)`、Form/List 行内按钮、带胶囊 / 圆形背景的图标按钮）整个视觉区域可响应点击，label 需撑满并配合 `.readingFullHitArea()` / `.contentShape(Rectangle())`，必要时增大点击尺寸。
+  6. 新增单测：`hiddenBookNamesIncludeShelfBooksAndReadRecords`、`readRecordStoresOriginAndDecodesLegacyPayload`（覆盖隐藏书名汇总、解锁恢复、记录保存来源与旧记录 JSON 兼容解码）。
+- **关键文件**：
+  - `Sources/LegadoCore/Domain/LibraryModels.swift`、`Sources/LegadoCore/Domain/SourceGroupLockStore.swift`、`Sources/LegadoCore/Persistence/ReadingActivityRepository.swift`
+  - `App/Features/Activity/ReadingActivityModel.swift`、`ReadingHistoryView.swift`、`ReadingStatisticsView.swift`
+  - `App/RootTabView.swift`、`App/Features/Explore/ExploreView.swift`、`App/Features/Sources/GroupLockViews.swift`、`SourceManagementView.swift`
+  - `App/Features/Modules/ModuleViews.swift`、`App/DesignSystem.swift`、`.workbuddy/RULES.md`
+  - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与实机交互以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-31（书源分组密码锁与隐藏内容过滤 + 侧边栏一键上锁 + 发现页取消置顶 + 书源分组选择 + 漫画与图库翻页卡顿优化）
 
 - **类型**：功能 / 体验优化 / 修复

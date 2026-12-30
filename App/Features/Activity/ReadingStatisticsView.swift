@@ -9,13 +9,25 @@ struct ReadingStatisticsView: View {
     }()
 
     @EnvironmentObject private var activity: ReadingActivityModel
+    @EnvironmentObject private var books: BookLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @ScaledMetric(relativeTo: .largeTitle) private var durationFontSize = 42
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.sizeCategory) private var sizeCategory
 
+    /// 隐藏分组下的书名集合，统计与热力图同步排除其阅读时长。
+    private var hiddenBookNames: Set<String> {
+        groupLocks.hiddenBookNames(
+            books: books.books,
+            records: activity.readRecords,
+            mediaItems: MediaLibraryStore.shared.items
+        )
+    }
+
     var body: some View {
-        let stats = activity.statistics
-        let days = activity.heatmapDays()
+        let hidden = hiddenBookNames
+        let stats = activity.statistics(excludingBookNames: hidden)
+        let days = activity.heatmapDays(excludingBookNames: hidden)
         GeometryReader { geometry in
             let width = min(640, geometry.size.width - 40)
             ScrollView {
@@ -23,7 +35,7 @@ struct ReadingStatisticsView: View {
                     header
                     todayCard(stats, width: width)
                     overviewGrid(stats)
-                    ReadingHeatmapCard(days: days, stats: stats, width: width)
+                    ReadingHeatmapCard(days: days, stats: stats, width: width, hiddenBookNames: hidden)
                     weeklyCard(stats, chartHeight: max(96, min(148, geometry.size.height - 650)))
                     historyLink
                 }
@@ -255,6 +267,7 @@ private struct ReadingHeatmapCard: View {
     let days: [ReadingHeatmapDay]
     let stats: ReadingStatistics
     let width: CGFloat
+    let hiddenBookNames: Set<String>
 
     @EnvironmentObject private var activity: ReadingActivityModel
     @Environment(\.sizeCategory) private var sizeCategory
@@ -407,7 +420,7 @@ private struct ReadingHeatmapCard: View {
     }
 
     private func summary(_ day: ReadingHeatmapDay) -> some View {
-        let items = activity.timelineDays(dayKey: day.id).first?.items ?? []
+        let items = activity.timelineDays(dayKey: day.id, excludingBookNames: hiddenBookNames).first?.items ?? []
         let books = Set(items.map(\.bookName)).count
         let chapters = items.filter { $0.chapterIndex != nil || $0.chapterTitle != nil }.count
         let count = chapters == 0 && books > 0 ? "\(books) 本 · 章节未记录" : "\(books) 本 · \(chapters) 章"

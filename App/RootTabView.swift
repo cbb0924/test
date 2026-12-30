@@ -1616,6 +1616,7 @@ private struct BookshelfRow: View {
 
 struct SearchView: View {
     @EnvironmentObject private var library: SourceLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     let fixedSource: BookSource?
     private let initialKeyword: String
     @State private var keyword: String
@@ -1734,8 +1735,8 @@ struct SearchView: View {
         }
         .sheet(isPresented: $showsScope) {
             SearchScopeSheet(
-                sources: library.sources.filter(\.enabled),
-                groups: library.groups,
+                sources: availableSources,
+                groups: library.groups.filter { !groupLocks.isGroupLocked($0) },
                 selectedGroups: $selectedGroups,
                 selectedSourceID: $selectedSourceID
             )
@@ -1767,6 +1768,7 @@ struct SearchView: View {
                 Spacer(minLength: 0)
             }
             .padding(.vertical, 20)
+            .readingFullHitArea()
         }
         .buttonStyle(.plain)
     }
@@ -1803,7 +1805,7 @@ struct SearchView: View {
                         Text("“\(model.submittedKeyword)”").font(.headline).lineLimit(1)
                         Text(model.isShowingCachedResults
                              ? (model.state == .searching ? "已显示缓存结果，正在更新书源" : "已显示缓存结果")
-                             : "找到 \(model.books.count) 本，已自动合并重复来源")
+                             : "找到 \(visibleBooks.count) 本，已自动合并重复来源")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -1823,7 +1825,7 @@ struct SearchView: View {
             }
             .padding(.vertical, 4)
 
-            ForEach(model.books, id: \.searchResultID) { book in
+            ForEach(visibleBooks, id: \.searchResultID) { book in
                 if let source = library.source(id: book.origin) {
                     NavigationLink {
                         BookDetailView(searchBook: book, source: source)
@@ -1915,7 +1917,7 @@ struct SearchView: View {
     private func loadMoreForVisibleLastResult() {
         // A streamed result can appear before its search finishes. Recheck
         // after each batch as well as appearance; the row may stay on screen.
-        guard let lastID = model.books.last?.searchResultID, visibleResultIDs.contains(lastID) else { return }
+        guard let lastID = visibleBooks.last?.searchResultID, visibleResultIDs.contains(lastID) else { return }
         model.loadMore()
     }
 
@@ -1974,18 +1976,33 @@ struct SearchView: View {
         }
     }
 
+    /// 可搜索书源：排除隐藏分组下的书源，避免未解锁时在搜索结果中出现。
+    private var availableSources: [BookSource] {
+        library.sources.filter { $0.enabled && !groupLocks.isSourceLocked($0.id) }
+    }
+
     private var scopedSources: [BookSource] {
-        if var fixedSource { fixedSource.enabled = true; return [fixedSource] }
-        let enabled = library.sources.filter(\.enabled)
+        if var fixedSource {
+            fixedSource.enabled = true
+            return groupLocks.isSourceLocked(fixedSource.id) ? [] : [fixedSource]
+        }
+        let enabled = availableSources
         if let selectedSourceID { return enabled.filter { $0.id == selectedSourceID } }
         guard !selectedGroups.isEmpty else { return enabled }
-        return enabled.filter { source in selectedGroups.contains(where: source.hasGroup) }
+        let selected = selectedGroups.filter { !groupLocks.isGroupLocked($0) }
+        return enabled.filter { source in selected.contains(where: source.hasGroup) }
+    }
+
+    /// 展示用搜索结果：隐藏分组下的书源结果不显示，解锁后再出现。
+    private var visibleBooks: [SearchBook] {
+        model.books.filter { !groupLocks.isSourceLocked($0.origin) }
     }
 
     private var scopeDisplay: String {
         if let fixedSource { return fixedSource.bookSourceName }
         if let selectedSourceID, let source = library.sources.first(where: { $0.id == selectedSourceID }) { return source.bookSourceName }
-        return selectedGroups.isEmpty ? "全部书源" : selectedGroups.sorted().joined(separator: ",")
+        let visibleGroups = selectedGroups.filter { !groupLocks.isGroupLocked($0) }
+        return visibleGroups.isEmpty ? "全部书源" : visibleGroups.sorted().joined(separator: ",")
     }
 
     private func startSearch() {
@@ -3175,6 +3192,8 @@ private struct SearchScopeSheet: View {
                                 Spacer()
                                 if workingGroups.contains(group) { Image(systemName: "checkmark") }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .readingFullHitArea()
                         }
                     }
                 } else {
@@ -3192,6 +3211,8 @@ private struct SearchScopeSheet: View {
                                 Spacer()
                                 if workingSourceID == source.id { Image(systemName: "checkmark") }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .readingFullHitArea()
                         }
                     }
                 }

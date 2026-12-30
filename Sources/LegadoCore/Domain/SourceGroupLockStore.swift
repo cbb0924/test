@@ -153,6 +153,30 @@ public final class SourceGroupLockStore: ObservableObject {
         return groups.contains { isGroupLocked($0) }
     }
 
+    /// 汇总隐藏分组对应的书名集合：书架书籍、阅读记录与媒体库条目分别按保存的来源书源判断。
+    public func hiddenBookNames(
+        books: [Book],
+        records: [ReadRecord] = [],
+        mediaItems: [MediaItem] = []
+    ) -> Set<String> {
+        var names = Set<String>()
+        for book in books where isSourceLocked(book.origin) {
+            names.insert(book.name)
+        }
+        for record in records {
+            if let origin = record.origin, !origin.isEmpty, isSourceLocked(origin) {
+                names.insert(record.bookName)
+            }
+        }
+        for item in mediaItems {
+            if let origin = item.origin, !origin.isEmpty, isSourceLocked(origin),
+               let name = item.bookName, !name.isEmpty {
+                names.insert(name)
+            }
+        }
+        return names
+    }
+
     /// 分组名统一处理：空字符串代表未分组。
     public static func normalized(_ group: String) -> String {
         let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)

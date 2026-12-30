@@ -639,11 +639,20 @@ final class AppSidebarEnvironment {
 }
 
 /// 侧边栏浮层窗口的触控命中区域：只有把手和展开的面板接收触摸，其余位置穿透给主窗口。
+/// 由侧边栏视图在布局与手势回调中同步写入，避免拖拽后命中区域滞后导致把手和面板无法交互。
 @MainActor
 final class SidebarHitRegions {
     static let shared = SidebarHitRegions()
-    var rects: [CGRect] = []
+    private(set) var rects: [CGRect] = []
     private init() {}
+
+    func update(enabled: Bool, handle: CGRect, panel: CGRect?) {
+        rects = enabled ? [handle] + (panel.map { [$0] } ?? []) : []
+    }
+
+    func contains(_ point: CGPoint) -> Bool {
+        rects.contains { $0.contains(point) }
+    }
 }
 
 /// 侧边栏「返回上一级」：优先让最上层页面里的导航栈回退，否则关闭最上层的模态页面。
@@ -696,7 +705,7 @@ final class SidebarOverlayWindow: UIWindow {
         if let root = rootViewController, root.presentedViewController != nil {
             return super.hitTest(point, with: event)
         }
-        guard SidebarHitRegions.shared.rects.contains(where: { $0.contains(point) }) else { return nil }
+        guard SidebarHitRegions.shared.contains(point) else { return nil }
         return super.hitTest(point, with: event)
     }
 }
@@ -973,7 +982,29 @@ struct AppSidebarHost: View {
             let panelRegion = CGRect(x: globalFrame.minX + panelX - panelWidth / 2,
                                      y: globalFrame.minY + panelY - panelHeight / 2,
                                      width: panelWidth, height: panelHeight)
-            let regionKey = "\(enabled)-\(isOpen)-\(Int(clampedX))-\(Int(clampedY))-\(Int(panelX))-\(Int(panelY))-\(Int(globalFrame.minX))-\(Int(globalFrame.minY))-\(Int(panelWidth))-\(Int(panelHeight))"
+            let isEnabled = enabled
+            // 每次布局直接同步命中区域，不再依赖 onChange 异步回写。
+            let _ = SidebarHitRegions.shared.update(
+                enabled: isEnabled, handle: handleRegion, panel: isOpen ? panelRegion : nil
+            )
+            // 手势结束时立即按最终位置同步区域，保证松手后可以继续点击与拖动。
+            let syncRegions: (SidebarAnchorSide, Double, Bool) -> Void = { newSide, newVertical, newOpen in
+                let baseX = newSide == .left ? 4 + handleWidth / 2 : size.width - 4 - handleWidth / 2
+                let baseY = top + track * CGFloat(min(max(newVertical, 0), 1)) + handleHeight / 2
+                let handle = CGRect(x: globalFrame.minX + baseX - handleWidth / 2 - 8,
+                                    y: globalFrame.minY + baseY - handleHeight / 2 - 8,
+                                    width: handleWidth + 16, height: handleHeight + 16)
+                var panel: CGRect?
+                if newOpen {
+                    let pY = min(max(baseY, top + panelHeight / 2 - 16),
+                                 max(top + panelHeight / 2 - 16, bottom - panelHeight / 2 + 16))
+                    let pX = newSide == .left ? 8 + panelWidth / 2 : size.width - 8 - panelWidth / 2
+                    panel = CGRect(x: globalFrame.minX + pX - panelWidth / 2,
+                                   y: globalFrame.minY + pY - panelHeight / 2,
+                                   width: panelWidth, height: panelHeight)
+                }
+                SidebarHitRegions.shared.update(enabled: isEnabled, handle: handle, panel: panel)
+            }
 
             ZStack {
                 if enabled {
@@ -1009,17 +1040,14 @@ struct AppSidebarHost: View {
                         hasSpeech: listening.session != nil && (listening.isSpeaking || listening.isPaused),
                         isDragging: isDragging
                     )
+                    // 扩大把手的手势热区到与浮层命中区域一致，贴近边缘点击也能拖动。
+                    .padding(8)
+                    .contentShape(Rectangle())
+                    .gesture(handleGesture(size: size, top: top, bottom: bottom, track: track, syncRegions: syncRegions))
                     .position(x: clampedX, y: clampedY)
                     .zIndex(2)
-                    .gesture(handleGesture(size: size, top: top, bottom: bottom, track: track))
                     .accessibilityIdentifier("sidebar.handle")
                 }
-            }
-            .onAppear {
-                SidebarHitRegions.shared.rects = enabled ? [handleRegion] + (isOpen ? [panelRegion] : []) : []
-            }
-            .onChange(of: regionKey) { _ in
-                SidebarHitRegions.shared.rects = enabled ? [handleRegion] + (isOpen ? [panelRegion] : []) : []
             }
         }
         .onChange(of: activeModuleRaw) { _ in isOpen = false }
@@ -1029,7 +1057,10 @@ struct AppSidebarHost: View {
         }
     }
 
-    private func handleGesture(size: CGSize, top: CGFloat, bottom: CGFloat, track: CGFloat) -> some Gesture {
+    private func handleGesture(
+        size: CGSize, top: CGFloat, bottom: CGFloat, track: CGFloat,
+        syncRegions: @escaping (SidebarAnchorSide, Double, Bool) -> Void
+    ) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if !isDragging {
@@ -1042,9 +1073,11 @@ struct AppSidebarHost: View {
             .onEnded { value in
                 let translation = value.translation
                 if abs(translation.width) < 8, abs(translation.height) < 8 {
+                    let nextOpen = !isOpen
                     isDragging = false
                     dragTranslation = .zero
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) { isOpen.toggle() }
+                    syncRegions(side, vertical, nextOpen)
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) { isOpen = nextOpen }
                     return
                 }
                 let startSide = side
@@ -1054,12 +1087,14 @@ struct AppSidebarHost: View {
                 let startY = top + track * CGFloat(min(max(vertical, 0), 1)) + handleHeight / 2
                 let finalY = min(max(startY + translation.height, top + handleHeight / 2),
                                  max(top + handleHeight / 2, bottom - handleHeight / 2))
-                let newVertical = Double((finalY - top - handleHeight / 2) / max(track, 1))
+                let newVertical = min(max(Double((finalY - top - handleHeight / 2) / max(track, 1)), 0), 1)
                 let inward = startSide == .left ? translation.width : -translation.width
                 let shouldOpen = inward > 26 || newSide != startSide
+                let nextOpen = shouldOpen || isOpen
+                syncRegions(newSide, newVertical, nextOpen)
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
                     sideRaw = newSide.rawValue
-                    vertical = min(max(newVertical, 0), 1)
+                    vertical = newVertical
                     dragTranslation = .zero
                     isDragging = false
                     if shouldOpen { isOpen = true }
@@ -1226,8 +1261,9 @@ private struct AppSidebarPanel: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 30, height: 30)
                     .background(ReadingTheme.ink.opacity(0.06), in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭侧边栏")
@@ -1361,6 +1397,7 @@ private struct AppSidebarPanel: View {
                         .foregroundStyle(ReadingTheme.onAccent)
                         .frame(maxWidth: .infinity, minHeight: 34)
                         .background(ReadingTheme.accentFill, in: Capsule())
+                        .contentShape(Capsule())
                         .opacity(groupLocks.hasAnyProtectedGroup ? 1 : 0.45)
                 }
                 .buttonStyle(.plain)
@@ -1385,6 +1422,7 @@ private struct AppSidebarPanel: View {
                     .foregroundStyle(ReadingTheme.accent)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .background(ReadingTheme.accentSoft, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回上一级")
@@ -1396,6 +1434,7 @@ private struct AppSidebarPanel: View {
                     .foregroundStyle(ReadingTheme.accent)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .background(ReadingTheme.accentSoft, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("侧边栏设置")
@@ -1407,6 +1446,7 @@ private struct AppSidebarPanel: View {
                     .foregroundStyle(ReadingTheme.onAccent)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .background(ReadingTheme.accentFill, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("收起侧边栏")
@@ -1549,8 +1589,9 @@ private struct SidebarAudioRow: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(ReadingTheme.onAccent)
-                        .frame(width: 32, height: 30)
+                        .frame(width: 36, height: 32)
                         .background(ReadingTheme.accentFill, in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(player.isPlaying ? "暂停音乐" : "继续播放音乐")
@@ -1563,9 +1604,10 @@ private struct SidebarAudioRow: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(ReadingTheme.accent)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 30)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
                         .background(ReadingTheme.accentSoft, in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换播放模式，当前 \(session.mode.title)")
@@ -1576,8 +1618,9 @@ private struct SidebarAudioRow: View {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 34, height: 34)
                         .background(ReadingTheme.ink.opacity(0.06), in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止音乐")
@@ -1620,8 +1663,9 @@ private struct SidebarSpeechRow: View {
                 Image(systemName: manager.isSpeaking ? "pause.fill" : "play.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(ReadingTheme.onAccent)
-                    .frame(width: 32, height: 30)
+                    .frame(width: 36, height: 32)
                     .background(ReadingTheme.accentFill, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(manager.isSpeaking ? "暂停朗读" : "继续朗读")

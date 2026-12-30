@@ -1041,6 +1041,7 @@ private struct ExploreTextInput: View {
 /// books inside that source.
 private struct ExploreSourceSearchView: View {
     @EnvironmentObject private var sourceLibrary: SourceLibraryModel
+    @ObservedObject private var groupLocks = SourceGroupLockStore.shared
     @State private var query = ""
     @State private var presentedSource: BookSource?
     @State private var bookSearchSource: BookSource?
@@ -1048,7 +1049,8 @@ private struct ExploreSourceSearchView: View {
     @State private var scrollBar = DraggableScrollBarModel()
 
     private var results: [SourceCatalogIndex.Entry] {
-        let all = sourceLibrary.catalogIndex.entries
+        // 隐藏分组下的书源不出现在书源搜索结果中，解锁后才恢复。
+        let all = sourceLibrary.catalogIndex.entries.filter { !groupLocks.isSourceLocked($0.id) }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             // Default order: explorable sources first, then the rest.

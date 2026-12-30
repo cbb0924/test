@@ -98,6 +98,11 @@ extension View {
             .foregroundStyle(ReadingTheme.accent)
     }
 
+    /// 按钮整块可点：配合 plain 按钮或行内自定义 label 使用，让背景与文字两侧空白都响应点击。
+    func readingFullHitArea() -> some View {
+        contentShape(Rectangle())
+    }
+
     @ViewBuilder
     func readingChoiceButtonStyle(isSelected: Bool) -> some View {
         if isSelected {

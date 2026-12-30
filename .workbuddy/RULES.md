@@ -35,6 +35,7 @@
   - 保持 Swift 6 并发安全：跨线程状态用 `@MainActor` / `Sendable` / actor 明确隔离；不要在 `View` 里直接做磁盘或网络 IO。
   - 保持 SwiftUI 状态管理约定（`@StateObject` / `@ObservedObject` / `@EnvironmentObject`），新增长生命周期任务必须可取消。
   - 注释规范：后续功能开发新增或修改的注释统一使用中文；不加无意义注释，只在复杂规则、平台兼容、非显然取舍处写简洁中文说明。
+  - **按钮整块可点**：所有按钮与可点击行（尤其是 `.buttonStyle(.plain)`、Form/List 行内按钮、带胶囊 / 圆形背景的图标按钮）必须保证整个视觉按钮区域（含背景、图标和文字左右空白）都可响应点击，不能只有文字或图标局部有效；label 需撑满可用宽度（`frame(maxWidth: .infinity)` 或行布局铺满）并使用 `.readingFullHitArea()` / `.contentShape(Rectangle())`，必要时增大 `padding` 或最小点击尺寸（44pt）。
   - 不留尾随空格（`scripts/self-check.sh` 会检查），不提交 `.idea/`、构建产物、证书、个人配置。
 - 改动尽量小步聚焦，不顺手重构无关代码；需要较大重构时先保证行为一致并补测试。
 

@@ -149,7 +149,8 @@ struct SourceManagementView: View {
                                             .font(.footnote.weight(.medium))
                                             .foregroundStyle(ReadingTheme.accent)
                                     }
-                                    .contentShape(Rectangle())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .readingFullHitArea()
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("sources.hiddenGroup.\(group)")
@@ -168,6 +169,8 @@ struct SourceManagementView: View {
                                             .foregroundStyle(selectedSourceIDs.contains(entry.id) ? ReadingTheme.accent : .secondary)
                                         SourceRow(entry: entry, showsToggle: false) { _ in }
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .readingFullHitArea()
                                 }
                                 .buttonStyle(.plain)
                             } else {
@@ -655,6 +658,8 @@ private struct SourceGroupContentsView: View {
                                     .foregroundStyle(selectedSourceIDs.contains(entry.id) ? ReadingTheme.accent : .secondary)
                                 SourceRow(entry: entry, showsToggle: false) { _ in }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .readingFullHitArea()
                         }
                         .buttonStyle(.plain)
                     } else {

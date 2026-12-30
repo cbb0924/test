@@ -95,6 +95,45 @@ struct SourceGroupLockStoreTests {
         #expect(item.origin == "https://example.com")
     }
 
+    @Test func hiddenBookNamesIncludeShelfBooksAndReadRecords() throws {
+        let store = SourceGroupLockStore(defaults: makeDefaults())
+        store.updateSourceGroups([
+            "https://hidden.example": ["隐藏组"],
+            "https://open.example": ["公开组"]
+        ])
+        try store.setPassword("1234", for: "隐藏组")
+        let books = [
+            Book(bookUrl: "https://hidden.example/1", name: "书架隐藏书", origin: "https://hidden.example"),
+            Book(bookUrl: "https://open.example/2", name: "书架公开书", origin: "https://open.example")
+        ]
+        let records = [
+            ReadRecord(deviceId: "d", bookName: "记录隐藏书", origin: "https://hidden.example",
+                       readTime: 10, lastRead: 1),
+            ReadRecord(deviceId: "d", bookName: "旧记录", readTime: 10, lastRead: 1)
+        ]
+        #expect(store.hiddenBookNames(books: books, records: records) == ["书架隐藏书", "记录隐藏书"])
+
+        #expect(store.unlock("隐藏组", password: "1234"))
+        #expect(store.hiddenBookNames(books: books, records: records).isEmpty)
+    }
+
+    @Test func readRecordStoresOriginAndDecodesLegacyPayload() throws {
+        let service = ReadingActivityService()
+        let now: Int64 = 1_700_000_000_000
+        let records = service.addingReadTime(
+            60_000, deviceID: "device", bookName: "来源书", now: now, to: [],
+            origin: "https://hidden.example", bookURL: "https://hidden.example/1"
+        )
+        #expect(records.first?.origin == "https://hidden.example")
+        #expect(records.first?.bookUrl == "https://hidden.example/1")
+
+        let legacy = #"[{"deviceId":"device","bookName":"旧书","readTime":1000,"lastRead":1000,"dailyReadTimes":{},"chapterEvents":[]}]"#
+        let decoded = try JSONDecoder().decode([ReadRecord].self, from: Data(legacy.utf8))
+        #expect(decoded.count == 1)
+        #expect(decoded.first?.origin == nil)
+        #expect(decoded.first?.bookUrl == nil)
+    }
+
     @Test func readingTimelineExcludesHiddenBooks() {
         let record = ReadRecord(
             deviceId: "device",

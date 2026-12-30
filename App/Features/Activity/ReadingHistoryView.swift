@@ -24,13 +24,13 @@ struct ReadingHistoryView: View {
         _selectedDayKey = State(initialValue: initialDayKey)
     }
 
-    /// 隐藏分组下的书籍名称；阅读记录按书名聚合，用于同步过滤。
+    /// 隐藏分组下的书籍名称：书架书籍按来源书源判断，阅读记录按记录保存的来源补充判断。
     private var hiddenBookNames: Set<String> {
-        var names: Set<String> = []
-        for book in books.books where groupLocks.isSourceLocked(book.origin) {
-            names.insert(book.name)
-        }
-        return names
+        groupLocks.hiddenBookNames(
+            books: books.books,
+            records: activity.readRecords,
+            mediaItems: MediaLibraryStore.shared.items
+        )
     }
 
     var body: some View {
@@ -125,6 +125,7 @@ struct ReadingHistoryView: View {
             .padding(.horizontal, 14)
             .frame(minHeight: 44)
             .background(ReadingTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+            .readingFullHitArea()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("清除日期筛选，\(key)")

@@ -130,12 +130,27 @@ final class ReadingActivityModel: ObservableObject {
     var summaries: [ReadRecordSummary] { service.summaries(readRecords) }
     var statistics: ReadingStatistics { service.statistics(readRecords) }
 
+    /// 排除隐藏分组书籍后的阅读统计，供统计页在未解锁时隐藏对应时长。
+    func statistics(excludingBookNames: Set<String>) -> ReadingStatistics {
+        guard !excludingBookNames.isEmpty else { return statistics }
+        return service.statistics(visibleRecords(excludingBookNames: excludingBookNames))
+    }
+
     func summaries(searchKey: String, sortMode: Int) -> [ReadRecordSummary] {
         service.displayedSummaries(readRecords, searchKey: searchKey, sortMode: sortMode)
     }
 
     func heatmapDays(weeks: Int = 16) -> [ReadingHeatmapDay] {
         service.heatmapDays(readRecords, weeks: weeks)
+    }
+
+    func heatmapDays(weeks: Int = 16, excludingBookNames: Set<String>) -> [ReadingHeatmapDay] {
+        guard !excludingBookNames.isEmpty else { return heatmapDays(weeks: weeks) }
+        return service.heatmapDays(visibleRecords(excludingBookNames: excludingBookNames), weeks: weeks)
+    }
+
+    private func visibleRecords(excludingBookNames: Set<String>) -> [ReadRecord] {
+        readRecords.filter { !excludingBookNames.contains($0.bookName) }
     }
 
     func timelineDays(dayKey: String? = nil, searchKey: String = "",
@@ -331,7 +346,9 @@ final class ReadingActivityModel: ObservableObject {
             now: end,
             to: readRecords,
             chapterIndex: chapterIndex,
-            chapterTitle: chapterTitle
+            chapterTitle: chapterTitle,
+            origin: book.origin,
+            bookURL: book.bookUrl
         )
         // Keep elapsed time in memory after a failed checkpoint so the next
         // successful checkpoint can retry it instead of silently losing time.

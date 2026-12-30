@@ -129,7 +129,9 @@ public struct ReadingActivityService: Sendable {
         to records: [ReadRecord],
         calendar: Calendar = .current,
         chapterIndex: Int? = nil,
-        chapterTitle: String? = nil
+        chapterTitle: String? = nil,
+        origin: String? = nil,
+        bookURL: String? = nil
     ) -> [ReadRecord] {
         // A single checkpoint cannot reasonably span years. Ignore invalid
         // clock jumps before enumerating calendar days or changing any totals.
@@ -139,8 +141,12 @@ public struct ReadingActivityService: Sendable {
         var updated = records
         let index = updated.firstIndex { $0.deviceId == deviceID && $0.bookName == bookName } ?? updated.endIndex
         if index == updated.endIndex {
-            updated.append(.init(deviceId: deviceID, bookName: bookName, lastRead: now))
+            updated.append(.init(deviceId: deviceID, bookName: bookName, origin: origin,
+                                 bookUrl: bookURL, lastRead: now))
         }
+        // 旧记录缺少来源时补写，已有来源不被空值覆盖。
+        if let origin, !origin.isEmpty { updated[index].origin = origin }
+        if let bookURL, !bookURL.isEmpty { updated[index].bookUrl = bookURL }
         let (total, overflow) = updated[index].readTime.addingReportingOverflow(elapsedMilliseconds)
         guard !overflow else { return records }
         updated[index].readTime = total

@@ -103,27 +103,6 @@ extension View {
         contentShape(Rectangle())
     }
 
-/// 图片加载中的占位图标：黑底上持续旋转的刷新箭头。
-struct ReadingRefreshIcon: View {
-    var size: CGFloat = 22
-    var color: Color = .white
-    @State private var rotating = false
-
-    var body: some View {
-        Image(systemName: "arrow.clockwise")
-            .font(.system(size: size, weight: .semibold))
-            .foregroundStyle(color)
-            .rotationEffect(.degrees(rotating ? 360 : 0))
-            .onAppear {
-                rotating = false
-                withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
-                    rotating = true
-                }
-            }
-            .accessibilityHidden(true)
-    }
-}
-
     @ViewBuilder
     func readingChoiceButtonStyle(isSelected: Bool) -> some View {
         if isSelected {
@@ -145,6 +124,32 @@ struct ReadingRefreshIcon: View {
         } else {
             self
         }
+    }
+}
+
+/// 图片加载中的占位图标：黑底上持续旋转的刷新箭头。
+struct ReadingRefreshIcon: View {
+    var size: CGFloat = 22
+    var color: Color = .white
+    @State private var rotating = false
+
+    init(size: CGFloat = 22, color: Color = .white) {
+        self.size = size
+        self.color = color
+    }
+
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(color)
+            .rotationEffect(.degrees(rotating ? 360 : 0))
+            .onAppear {
+                rotating = false
+                withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
+                    rotating = true
+                }
+            }
+            .accessibilityHidden(true)
     }
 }
 

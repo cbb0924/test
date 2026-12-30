@@ -132,7 +132,7 @@ final class ReadingActivityModel: ObservableObject {
 
     /// 排除隐藏分组书籍后的阅读统计，供统计页在未解锁时隐藏对应时长。
     func statistics(excludingBookNames: Set<String>) -> ReadingStatistics {
-        guard !excludingBookNames.isEmpty else { return statistics }
+        guard !excludingBookNames.isEmpty else { return service.statistics(readRecords) }
         return service.statistics(visibleRecords(excludingBookNames: excludingBookNames))
     }
 
@@ -145,7 +145,7 @@ final class ReadingActivityModel: ObservableObject {
     }
 
     func heatmapDays(weeks: Int = 16, excludingBookNames: Set<String>) -> [ReadingHeatmapDay] {
-        guard !excludingBookNames.isEmpty else { return heatmapDays(weeks: weeks) }
+        guard !excludingBookNames.isEmpty else { return service.heatmapDays(readRecords, weeks: weeks) }
         return service.heatmapDays(visibleRecords(excludingBookNames: excludingBookNames), weeks: weeks)
     }
 

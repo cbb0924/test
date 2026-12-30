@@ -103,7 +103,7 @@ final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         if navigationAction.shouldPerformDownload {
             decisionHandler(.download)
         } else {
@@ -112,7 +112,7 @@ final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDeleg
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
-                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         let response = navigationResponse.response
         let mime = response.mimeType?.lowercased() ?? ""
         let disposition = (response as? HTTPURLResponse)?
@@ -140,7 +140,7 @@ final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDeleg
     }
 
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+                  suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("WebModuleDownloads", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)

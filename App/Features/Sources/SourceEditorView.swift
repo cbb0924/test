@@ -173,7 +173,10 @@ struct SourceEditorView: View {
     private var groupSelection: Binding<[String]> {
         Binding(
             get: { BookSource.parseGroups(document.value(at: "bookSourceGroup")?.stringValue) },
-            set: { document.set($0.isEmpty ? nil : .string(BookSource.joinGroups($0)), at: "bookSourceGroup") }
+            set: { values in
+                let joined = BookSource.joinGroups(values)
+                document.set(joined.map { .string($0) }, at: "bookSourceGroup")
+            }
         )
     }
 

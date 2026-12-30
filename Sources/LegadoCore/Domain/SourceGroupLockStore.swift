@@ -2,6 +2,11 @@ import Combine
 import CryptoKit
 import Foundation
 
+/// 书源分组锁的公共约束（非隔离，供错误文案与校验共用）。
+public enum SourceGroupLockPolicy {
+    public static let minimumPasswordLength = 4
+}
+
 /// 书源分组密码锁错误。
 public enum SourceGroupLockError: LocalizedError, Sendable {
     case passwordTooShort
@@ -9,7 +14,7 @@ public enum SourceGroupLockError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .passwordTooShort: "密码至少需要 \(SourceGroupLockStore.minimumPasswordLength) 位"
+        case .passwordTooShort: "密码至少需要 \(SourceGroupLockPolicy.minimumPasswordLength) 位"
         case .passwordMismatch: "两次输入的密码不一致"
         }
     }
@@ -21,7 +26,7 @@ public enum SourceGroupLockError: LocalizedError, Sendable {
 public final class SourceGroupLockStore: ObservableObject {
     public static let shared = SourceGroupLockStore()
     public static let ungroupedName = "未分组"
-    public static let minimumPasswordLength = 4
+    public static let minimumPasswordLength = SourceGroupLockPolicy.minimumPasswordLength
 
     private static let storageKey = "source.groupLocks.v1"
 

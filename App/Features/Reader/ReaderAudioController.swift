@@ -12,6 +12,10 @@ enum ReaderAudioFocus {
 
     static func claim(_ player: ReaderAudioController) {
         guard audio !== player else { return }
+        if MediaPlaybackPolicy.allowsConcurrentPlayback {
+            audio = player
+            return
+        }
         audio?.yieldAudioSession()
         for controller in speech.allObjects {
             controller.stop()
@@ -25,7 +29,9 @@ enum ReaderAudioFocus {
     }
 
     static func claim(_ controller: ReaderSpeechController) {
-        audio?.yieldAudioSession()
+        if !controller.ignoresAudioFocus && !MediaPlaybackPolicy.allowsConcurrentPlayback {
+            audio?.yieldAudioSession()
+        }
         speech.add(controller)
     }
 
@@ -155,7 +161,9 @@ final class ReaderAudioController: ObservableObject {
         guard !streams.isEmpty else { fail("本章未找到可播放的音频地址"); return }
         if isPlaying && !activateSession() { return }
         setMetadata(book: book, source: source, chapterTitle: chapterTitle)
-        assets = streams.map { AVURLAsset(url: $0.url, options: ["AVURLAssetHTTPHeaderFieldsKey": $0.headers]) }
+        assets = streams.map {
+            AVURLAsset(url: $0.url, options: $0.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": $0.headers])
+        }
         timeline = AudioChapterTimeline(count: assets.count)
         initialResume = savedMilliseconds
         monitorBuffering()
@@ -528,10 +536,12 @@ final class ReaderAudioController: ObservableObject {
     }
 
     private func activateSession() -> Bool {
+        BackgroundMediaHub.shared.audioWillStart()
         ReaderAudioFocus.claim(self)
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .spokenAudio)
+            let options: AVAudioSession.CategoryOptions = MediaPlaybackPolicy.allowsConcurrentPlayback ? [.mixWithOthers] : []
+            try session.setCategory(.playback, mode: .spokenAudio, options: options)
             try session.setActive(true)
         } catch {
             fail(error.localizedDescription)
@@ -553,8 +563,10 @@ final class ReaderAudioController: ObservableObject {
         sessionNotifications.removeAll()
         removeCommands.forEach { $0() }
         removeCommands.removeAll()
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        BackgroundMediaHub.shared.deactivateAudioSessionIfIdle()
+        ListeningSessionManager.shared.speech.refreshNowPlayingIfNeeded()
     }
 
     private func observeSession(_ session: AVAudioSession) {
@@ -628,10 +640,13 @@ final class ReaderAudioController: ObservableObject {
     }
 
     private func setMetadata(book: Book, source: BookSource, chapterTitle: String) {
+        let artist = book.author.isEmpty
+            ? (book.origin == "local" ? "本地音乐" : source.bookSourceName)
+            : book.author
         metadata = [
             MPMediaItemPropertyTitle: chapterTitle,
             MPMediaItemPropertyAlbumTitle: book.name,
-            MPMediaItemPropertyArtist: book.author
+            MPMediaItemPropertyArtist: artist
         ]
         updateNowPlaying()
         guard let url = book.displayCoverURL, !url.isEmpty else { return }
@@ -650,6 +665,9 @@ final class ReaderAudioController: ObservableObject {
         metadata[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying && player?.timeControlStatus == .playing ? speed : 0
         metadata[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
         if duration > 0 { metadata[MPMediaItemPropertyPlaybackDuration] = duration }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = metadata
+        let playing = isPlaying && player?.timeControlStatus == .playing
+        let center = MPNowPlayingInfoCenter.default()
+        center.nowPlayingInfo = metadata
+        center.playbackState = playing ? .playing : .paused
     }
 }

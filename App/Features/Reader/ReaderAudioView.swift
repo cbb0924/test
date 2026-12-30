@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct AudioChapter: Sendable {
+struct AudioChapter: Sendable {
     let title: String
     let streams: [AudioStreamRequest]
     let lyrics: [LRCLyricLine]
@@ -29,8 +29,10 @@ private struct AudioChapter: Sendable {
 /// Own the chapter transition independent of SwiftUI redraws. Remote commands
 /// and end-of-item callbacks must also advance while the screen is locked.
 @MainActor
-private final class ReaderAudioSession: ObservableObject {
+final class ReaderAudioSession: ObservableObject, Identifiable {
+    let id = UUID()
     let reader: ReaderViewModel
+    let sourceID: String?
     let player = ReaderAudioController()
     private let library: BookLibraryModel
     private let activity: ReadingActivityModel
@@ -49,10 +51,19 @@ private final class ReaderAudioSession: ObservableObject {
 
     init(reader: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel) {
         self.reader = reader
+        sourceID = reader.onlineSourceID
         self.library = library
         self.activity = activity
         position = reader.requestedPosition
         config = library.audioConfig(for: reader.book)
+    }
+
+    var isSessionActive: Bool {
+        active && player.errorMessage == nil && (chapter != nil || player.isLoading)
+    }
+
+    var shouldContinueInBackground: Bool {
+        active && player.errorMessage == nil && (chapter != nil || player.isLoading || player.isBuffering)
     }
 
     var mode: AudioPlayMode { AudioPlayMode(rawPreference: config.playMode) }
@@ -91,12 +102,17 @@ private final class ReaderAudioSession: ObservableObject {
         player.stop()
         checkpoint(continuing: false)
         active = false
+        BackgroundMediaHub.shared.deactivateAudioSessionIfIdle()
         reader.stopBackgroundReading()
-        if let onFinish {
-            Task { [pendingWrite, reader] in
-                await pendingWrite?.value
-                onFinish(reader)
-            }
+        if let onFinish { notifyFinish(onFinish) }
+    }
+
+    /// 退出播放页但继续后台播放时，仍把最后的进度写入结果通知给外层书架 / 详情页。
+    func notifyFinish(_ completion: @escaping @MainActor (ReaderViewModel) -> Void) {
+        reader.stopBackgroundReading()
+        Task { [pendingWrite, reader] in
+            await pendingWrite?.value
+            completion(reader)
         }
     }
 
@@ -130,6 +146,16 @@ private final class ReaderAudioSession: ObservableObject {
         lastSave = .distantPast
         guard let current = reader.currentChapter, !current.isVolume, !current.isStandaloneAudioSubtitle else {
             player.fail("目录中没有可播放的音频章节。")
+            return
+        }
+        // 本地导入的音乐直接以文件 URL 作为音源，不经过网络书源解析。
+        if reader.book.origin == "local", let url = URL(string: current.url), url.isFileURL {
+            let localChapter = AudioChapter(title: current.title,
+                                            streams: [AudioStreamRequest(url: url, headers: [:])],
+                                            lyrics: [], supplement: "")
+            chapter = localChapter
+            player.load(streams: localChapter.streams, book: reader.book, source: reader.imageSource,
+                        chapterTitle: localChapter.title, savedMilliseconds: position)
             return
         }
         loading = Task { [weak self, reader, source = reader.imageSource] in
@@ -253,7 +279,14 @@ struct ReaderAudioView: View {
 
     init(model: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel,
          onFinish: (@MainActor (ReaderViewModel) -> Void)? = nil) {
-        _session = StateObject(wrappedValue: ReaderAudioSession(reader: model, library: library, activity: activity))
+        let existing = BackgroundMediaHub.shared.audioSession(forBookURL: model.book.bookUrl,
+                                                              sourceID: model.onlineSourceID)
+        _session = StateObject(wrappedValue: existing ?? ReaderAudioSession(reader: model, library: library, activity: activity))
+        self.onFinish = onFinish
+    }
+
+    init(session: ReaderAudioSession, onFinish: (@MainActor (ReaderViewModel) -> Void)? = nil) {
+        _session = StateObject(wrappedValue: session)
         self.onFinish = onFinish
     }
 
@@ -262,11 +295,15 @@ struct ReaderAudioView: View {
             .modifier(ReaderSystemChromeStage(colorScheme: nil, hidesStatusBar: false, hidesHomeIndicator: false))
             .onAppear {
                 session.recordsActivity = recordsActivity
+                BackgroundMediaHub.shared.attachAudioView(session)
+                BackgroundMediaHub.shared.activateAudio(session)
                 session.start()
             }
             .onChange(of: recordsActivity) { session.recordsActivity = $0 }
             .onChange(of: phase) { if $0 == .background { session.checkpoint() } }
-            .onDisappear { session.stop(onFinish: onFinish) }
+            .onDisappear {
+                BackgroundMediaHub.shared.detachAudioView(session, onFinish: onFinish)
+            }
     }
 }
 
@@ -476,7 +513,7 @@ private struct AudioPlayerPage: View {
             Text(session.chapter?.title ?? reader.title)
                 .font(.title3.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
             HStack(spacing: 8) {
-                Text(reader.imageSource.bookSourceName).lineLimit(1)
+                Text(session.reader.book.origin == "local" ? "本地音乐" : reader.imageSource.bookSourceName).lineLimit(1)
                 Text("·")
                 if player.isLoading || player.isBuffering {
                     ProgressView().controlSize(.small)

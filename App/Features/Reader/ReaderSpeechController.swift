@@ -188,7 +188,7 @@ final class ReaderSpeechController: NSObject, ObservableObject, @preconcurrency 
     private var interruptionCoordinator = SpeechInterruptionCoordinator()
     private var resumeTransientInterruptions = true
     private var currentUtterance: AVSpeechUtterance?
-    private var ignoresAudioFocus = false
+    var ignoresAudioFocus = false
     private var pausesForPhoneCalls = false
     private var mediaButtonPerNext = false
     private var bookName = ""
@@ -266,7 +266,7 @@ final class ReaderSpeechController: NSObject, ObservableObject, @preconcurrency 
         updateNowPlaying()
         remoteCommandTargets.forEach { command, target in command.removeTarget(target) }
         remoteCommandTargets.removeAll()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        BackgroundMediaHub.shared.deactivateAudioSessionIfIdle()
         audioSessionActive = false
         ReaderAudioFocus.release(self)
     }
@@ -598,13 +598,17 @@ final class ReaderSpeechController: NSObject, ObservableObject, @preconcurrency 
 
     private func activateAudioSession() {
         ReaderAudioFocus.claim(self)
+        if !preview && !ignoresAudioFocus {
+            BackgroundMediaHub.shared.pauseVideoForSpeech()
+        }
         if notificationTokens.isEmpty {
             observeAudioSession()
         }
         if !preview && remoteCommandTargets.isEmpty { installRemoteCommands() }
         audioSessionActive = true
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: ignoresAudioFocus ? [.mixWithOthers] : [])
+        let mixes = ignoresAudioFocus || MediaPlaybackPolicy.allowsConcurrentPlayback
+        try? session.setCategory(.playback, mode: .spokenAudio, options: mixes ? [.mixWithOthers] : [])
         try? session.setActive(true)
     }
 
@@ -904,8 +908,14 @@ final class ReaderSpeechController: NSObject, ObservableObject, @preconcurrency 
         playCurrentSystemSegment()
     }
 
+    /// 音乐正在播放时由音乐独占锁屏 / 灵动岛媒体信息，避免朗读进度覆盖歌曲信息。
+    func refreshNowPlayingIfNeeded() {
+        updateNowPlaying()
+    }
+
     private func updateNowPlaying() {
         guard audioSessionActive, !preview else { return }
+        guard !BackgroundMediaHub.shared.musicOwnsNowPlaying else { return }
         guard isSpeaking || isPaused else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return

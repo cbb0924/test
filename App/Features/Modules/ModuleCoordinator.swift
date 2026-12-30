@@ -53,6 +53,7 @@ private struct ReaderModuleLifecycle: AppModuleLifecycle {
 
     func deactivate() {
         ListeningSessionManager.shared.stopSession()
+        BackgroundMediaHub.shared.stopAll()
     }
 }
 

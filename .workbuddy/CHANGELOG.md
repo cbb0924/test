@@ -2,6 +2,27 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（阅读模块：音乐后台播放悬浮栏 + 锁屏/灵动岛媒体信息 + 视频小窗 + 媒体同时播放开关 + 本地音视频导入）
+
+- **类型**：功能 / 体验优化 / 媒体播放
+- **改动摘要**：
+  1. 音乐退出播放页后不再中断：新增阅读模块全局媒体宿主 `BackgroundMediaHub`，页面消失时保留 `ReaderAudioSession` 与 `ReaderAudioController` 继续播放并写入进度；底部悬浮音乐栏（`FloatingAudioDockView`，标识 `media.floatingAudioDock`）显示封面、书名、播放状态，支持暂停 / 继续、点击返回播放页与停止；重新打开同一本书的音频页时复用现有会话。
+  2. 通知栏 / 控制中心 / 锁屏 / 灵动岛媒体信息：音乐播放时更新 `MPNowPlayingInfoCenter` 元数据与 `playbackState`（播放 / 暂停 / 停止），本地音乐作者回退为「本地音乐」；朗读与音乐同时播放时由正在播放的音乐独占系统媒体信息，音乐停止后恢复朗读信息。
+  3. 视频小窗播放：`ReaderVideoSession` 接入 `AVPictureInPictureController`，视频顶栏新增小窗按钮，返回按钮自动尝试切入系统画中画；App 退到后台时优先尝试小窗，失败再暂停；小窗恢复时通过 `BackgroundMediaHub` 重新打开视频播放页，关闭小窗则停止会话；切换模块时统一停止视频与小窗。
+  4. 音乐、朗读与视频同时播放：新增设置项 `settings.concurrentMediaPlayback`（`allowConcurrentMediaPlayback`，位于「我的 → 其他设置 → 媒体播放」）。开启后音频会话使用 `mixWithOthers`，音乐 / 朗读 / 视频互不打断；关闭时开始一种播放会暂停其他媒体（包括视频加载完成后不再自动抢占播放），朗读开始或恢复时也会暂停视频。
+  5. 本地导入支持音乐与视频：`LocalBookService` 新增 `audioExtensions`（mp3 / m4a / aac / wav / flac / aiff / aif）与 `videoExtensions`（mp4 / mov / m4v / 3gp），导入后按 `Book.type` 1（音乐）/ 4（视频）生成单章节本地书；本地文件选择器开放音频与视频类型，导入确认页显示「音乐 / 视频」标签，本地详情页显示「本地音乐 / 本地视频」，阅读模块直接以文件 URL 播放本地音视频并支持后台音乐播放与小窗视频。
+  6. 模块切换清理逻辑保持不变：`ReaderModuleLifecycle.deactivate()` 在停止朗读后调用 `BackgroundMediaHub.shared.stopAll()`，清空音乐会话、视频会话、小窗与待恢复目标。
+- **关键文件**：
+  - `App/Features/Reader/ListeningSessionManager.swift`（`MediaPlaybackPolicy`、`MediaReopenTarget`、`BackgroundMediaHub`、`FloatingAudioDockView`）
+  - `App/Features/Reader/ReaderAudioView.swift`、`ReaderAudioController.swift`、`ReaderSpeechController.swift`
+  - `App/Features/Reader/ReaderVideoView.swift`、`ReaderViewModel.swift`
+  - `App/Features/Settings/OtherSettingsView.swift`、`App/Features/Modules/ModuleCoordinator.swift`
+  - `App/RootTabView.swift`、`App/Features/Books/LocalBookDetailView.swift`、`App/Compatibility.swift`
+  - `Sources/LegadoCore/LocalBook/LocalBookService.swift`
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、括号 / 花括号静态平衡检查通过、`git diff --check` 通过；本机为 Windows 无 Xcode，Swift 实际编译与真机播放 / 画中画 / 灵动岛交互需在 IPA 构建安装后验证。
+- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+
 ## 2026-12-30（红果去更新与默认页签 + 视频/音乐书源修复 + 发现页与网络浏览器优化）
 
 - **类型**：功能 / 体验优化 / 书源兼容 / 缺陷修复

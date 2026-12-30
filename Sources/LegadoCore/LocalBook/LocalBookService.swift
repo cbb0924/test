@@ -11,7 +11,7 @@ public enum LocalBookError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedFormat: "当前支持 TXT、EPUB 和 CBZ / ZIP 漫画包"
+        case .unsupportedFormat: "当前支持 TXT、EPUB、CBZ / ZIP 漫画包，以及 MP3、M4A、AAC、WAV、FLAC、MP4、MOV 等本地音视频"
         case .oversized: "本地书超过当前配置允许的大小"
         case .unreadableEncoding: "无法识别 TXT 编码"
         case .missingFile: "本地书文件已丢失"
@@ -138,7 +138,10 @@ public struct LocalBookService: Sendable {
         return configured
     }
 
-    public static let supportedExtensions: Set<String> = ["txt", "epub", "cbz", "zip"]
+    public static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "aiff", "aif"]
+    public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "3gp"]
+    public static let mediaExtensions: Set<String> = audioExtensions.union(videoExtensions)
+    public static let supportedExtensions: Set<String> = ["txt", "epub", "cbz", "zip"].union(mediaExtensions)
     public static let comicArchiveExtensions: Set<String> = ["cbz", "zip"]
 
     public static func supports(_ url: URL) -> Bool {
@@ -147,6 +150,21 @@ public struct LocalBookService: Sendable {
 
     public static func isComicArchive(_ url: URL) -> Bool {
         url.isFileURL && comicArchiveExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public static func isAudioFile(_ url: URL) -> Bool {
+        url.isFileURL && audioExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    public static func isVideoFile(_ url: URL) -> Bool {
+        url.isFileURL && videoExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// 本地音乐返回 1，本地视频返回 4，与书源的音频 / 视频类型保持一致。
+    public static func mediaType(for url: URL) -> Int? {
+        if isAudioFile(url) { return 1 }
+        if isVideoFile(url) { return 4 }
+        return nil
     }
 
     /// Resolves a persisted local book URL against the current sandbox container.
@@ -206,6 +224,10 @@ public struct LocalBookService: Sendable {
 
     public func openFile(at url: URL) throws -> LocalBookImportReport {
         guard Self.supports(url) else { throw LocalBookError.unsupportedFormat }
+        if let mediaType = Self.mediaType(for: url) {
+            try validateFile(url)
+            return try mediaFileReport(url: url, originalName: url.lastPathComponent, type: mediaType)
+        }
         let ext = url.pathExtension.lowercased()
         if ext == "epub" {
             try validateFile(url)
@@ -226,6 +248,9 @@ public struct LocalBookService: Sendable {
         let destination = directory.appendingPathComponent(UUID().uuidString + "." + ext)
         try FileManager.default.copyItem(at: source, to: destination)
         do {
+            if let mediaType = Self.mediaType(for: destination) {
+                return try mediaFileReport(url: destination, originalName: source.lastPathComponent, type: mediaType)
+            }
             if ext == "epub" {
                 return try EPUBBook(url: destination).report(url: destination, originalName: source.lastPathComponent)
             }
@@ -249,6 +274,20 @@ public struct LocalBookService: Sendable {
         guard let url = Self.resolveLocalFileURL(for: book.bookUrl), url.pathExtension.lowercased() == "epub" else { return [] }
         try validateFile(url)
         return try EPUBBook(url: url).navigationEntries()
+    }
+
+    private func mediaFileReport(url: URL, originalName: String, type: Int) throws -> LocalBookImportReport {
+        let display = (originalName as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = display.isEmpty ? url.deletingPathExtension().lastPathComponent : display
+        var book = Book(bookUrl: url.absoluteString, name: name, origin: "local")
+        book.originName = originalName
+        book.canUpdate = false
+        book.type = type
+        book.kind = type == 1 ? "本地音乐" : "本地视频"
+        book.totalChapterNum = 1
+        book.latestChapterTitle = name
+        let chapter = BookChapter(url: url.absoluteString, title: name, bookUrl: book.bookUrl, index: 0)
+        return .init(book: book, chapters: [chapter])
     }
 
     private func validateFile(_ url: URL) throws {
@@ -325,6 +364,11 @@ public struct LocalBookService: Sendable {
 
     public func loadChapters(book: Book) throws -> ChapterListReport {
         if let url = Self.resolveLocalFileURL(for: book.bookUrl) {
+            if Self.mediaType(for: url) != nil {
+                try validateFile(url)
+                let title = book.name.isEmpty ? url.deletingPathExtension().lastPathComponent : book.name
+                return .init(chapters: [BookChapter(url: url.absoluteString, title: title, bookUrl: book.bookUrl, index: 0)])
+            }
             let ext = url.pathExtension.lowercased()
             if ext == "epub" {
                 try validateFile(url)
@@ -457,6 +501,10 @@ public struct LocalBookService: Sendable {
 
     public func loadContent(book: Book, chapter: BookChapter) throws -> ChapterContentReport {
         if let url = Self.resolveLocalFileURL(for: book.bookUrl) {
+            if Self.mediaType(for: url) != nil {
+                try validateFile(url)
+                return .init(title: chapter.title, content: url.absoluteString, pagesVisited: 1)
+            }
             let ext = url.pathExtension.lowercased()
             if ext == "epub" {
                 try validateFile(url)

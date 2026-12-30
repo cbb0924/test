@@ -342,6 +342,274 @@ final class ListeningSessionManager: ObservableObject {
     }
 }
 
+/// 音乐 / 朗读 / 视频同时出声的开关存储在 UserDefaults 中，供音频会话与播放器共享。
+enum MediaPlaybackPolicy {
+    static let concurrentKey = "allowConcurrentMediaPlayback"
+
+    static var allowsConcurrentPlayback: Bool {
+        UserDefaults.standard.bool(forKey: concurrentKey)
+    }
+}
+
+/// 从悬浮栏或视频小窗恢复播放页时展示的目标。
+enum MediaReopenTarget: Identifiable {
+    case audio(ReaderAudioSession)
+    case video(ReaderVideoSession)
+
+    var id: String {
+        switch self {
+        case .audio(let session): "audio-\(ObjectIdentifier(session).hashValue)"
+        case .video(let session): "video-\(ObjectIdentifier(session).hashValue)"
+        }
+    }
+}
+
+/// 阅读模块的全局媒体宿主：退出播放页后继续持有音频 / 视频会话，
+/// 供底部悬浮栏、灵动岛 / 锁屏媒体信息与视频小窗使用；切换模块时统一停止。
+@MainActor
+final class BackgroundMediaHub: ObservableObject {
+    static let shared = BackgroundMediaHub()
+
+    @Published private(set) var audioSession: ReaderAudioSession?
+    @Published private(set) var videoSession: ReaderVideoSession?
+    @Published private(set) var audioAttached = false
+    @Published private(set) var videoAttached = false
+    @Published var reopenTarget: MediaReopenTarget?
+
+    private init() {}
+
+    func audioSession(forBookURL bookURL: String, sourceID: String?) -> ReaderAudioSession? {
+        guard let session = audioSession, session.reader.book.bookUrl == bookURL,
+              session.sourceID == sourceID else { return nil }
+        return session
+    }
+
+    func attachAudioView(_ session: ReaderAudioSession) {
+        audioAttached = true
+    }
+
+    func activateAudio(_ session: ReaderAudioSession) {
+        if audioSession !== session {
+            let previous = audioSession
+            audioSession = session
+            previous?.stop(onFinish: nil)
+        }
+    }
+
+    func detachAudioView(_ session: ReaderAudioSession, onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
+        audioAttached = false
+        if session.shouldContinueInBackground {
+            session.checkpoint(continuing: session.player.isPlaying)
+            if let onFinish { session.notifyFinish(onFinish) }
+        } else {
+            if audioSession === session { audioSession = nil }
+            if case .audio(let target)? = reopenTarget, target === session { reopenTarget = nil }
+            session.stop(onFinish: onFinish)
+        }
+    }
+
+    func requestReopenAudio() {
+        guard let audioSession else { return }
+        reopenTarget = .audio(audioSession)
+    }
+
+    func stopAudio() {
+        let session = audioSession
+        audioSession = nil
+        audioAttached = false
+        if let session, case .audio(let target)? = reopenTarget, target === session { reopenTarget = nil }
+        session?.stop(onFinish: nil)
+    }
+
+    func audioWillStart() {
+        guard !MediaPlaybackPolicy.allowsConcurrentPlayback else { return }
+        videoSession?.pauseForOtherMedia()
+    }
+
+    func videoWillStart() {
+        guard !MediaPlaybackPolicy.allowsConcurrentPlayback else { return }
+        if let audio = audioSession, audio.player.isPlaying { audio.player.pause() }
+        if ListeningSessionManager.shared.speech.isSpeaking {
+            ListeningSessionManager.shared.speech.togglePlaybackPause()
+        }
+    }
+
+    /// 朗读开始或恢复时，非同时播放模式下暂停视频。
+    func pauseVideoForSpeech() {
+        guard !MediaPlaybackPolicy.allowsConcurrentPlayback else { return }
+        videoSession?.pauseForOtherMedia()
+    }
+
+    /// 仅在没有任何音频 / 视频 / 朗读占用时关闭共享音频会话，避免打断同时播放的媒体。
+    func deactivateAudioSessionIfIdle() {
+        if audioSession != nil || videoSession != nil { return }
+        if ListeningSessionManager.shared.speech.hasActivePlayback { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    var musicOwnsNowPlaying: Bool {
+        guard let session = audioSession else { return false }
+        return session.player.isPlaying && !session.player.isLoading && session.player.errorMessage == nil
+    }
+
+    func attachVideoView(_ session: ReaderVideoSession) {
+        if videoSession !== session {
+            let previous = videoSession
+            videoSession = session
+            previous?.stop(onFinish: nil)
+        }
+        videoAttached = true
+    }
+
+    func detachVideoView(_ session: ReaderVideoSession, onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
+        videoAttached = false
+        if session.shouldContinueInBackground {
+            session.notifyDetached(onFinish: onFinish)
+        } else {
+            if videoSession === session { videoSession = nil }
+            if case .video(let target)? = reopenTarget, target === session { reopenTarget = nil }
+            session.stop(onFinish: onFinish)
+        }
+    }
+
+    func requestReopenVideo(_ session: ReaderVideoSession) {
+        reopenTarget = .video(session)
+    }
+
+    func stopVideo(_ session: ReaderVideoSession? = nil) {
+        if let session, videoSession !== session { return }
+        let target = videoSession
+        videoSession = nil
+        videoAttached = false
+        if let target, case .video(let pending)? = reopenTarget, pending === target { reopenTarget = nil }
+        target?.stop(onFinish: nil)
+    }
+
+    func stopAll() {
+        reopenTarget = nil
+        stopAudio()
+        stopVideo()
+    }
+}
+
+/// 底部悬浮音乐栏：退出播放页后继续显示当前曲目，可暂停、恢复、返回播放页或停止。
+struct FloatingAudioDockView: View {
+    let session: ReaderAudioSession
+
+    var body: some View {
+        FloatingAudioDockLiveView(session: session)
+    }
+}
+
+private struct FloatingAudioDockLiveView: View {
+    @ObservedObject var session: ReaderAudioSession
+    @ObservedObject var player: ReaderAudioController
+    @State private var pulse = false
+
+    init(session: ReaderAudioSession) {
+        _session = ObservedObject(wrappedValue: session)
+        _player = ObservedObject(wrappedValue: session.player)
+    }
+
+    var body: some View {
+        if session.isSessionActive {
+            HStack(spacing: 12) {
+                Button {
+                    BackgroundMediaHub.shared.requestReopenAudio()
+                } label: {
+                    HStack(spacing: 11) {
+                        ZStack(alignment: .bottomTrailing) {
+                            BookCoverArtwork(
+                                title: session.reader.book.name,
+                                author: session.reader.book.author,
+                                remoteURL: session.reader.book.displayCoverURL,
+                                source: session.reader.imageSource,
+                                bookURL: session.reader.book.bookUrl,
+                                width: 34,
+                                height: 42
+                            )
+                            Circle()
+                                .fill(player.isPlaying ? ReadingTheme.accent : Color.secondary)
+                                .frame(width: 10, height: 10)
+                                .overlay(Circle().stroke(ReadingTheme.surface, lineWidth: 1.5))
+                                .scaleEffect(player.isPlaying && pulse ? 1.15 : 0.92)
+                                .offset(x: 2, y: 2)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(session.reader.book.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(ReadingTheme.ink)
+                                .lineLimit(1)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回正在播放的《\(session.reader.book.name)》")
+
+                Button {
+                    player.togglePlayback()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(ReadingTheme.onAccent)
+                        .frame(width: 34, height: 34)
+                        .background(ReadingTheme.accentFill, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(player.isPlaying ? "暂停播放" : "继续播放")
+
+                Button {
+                    BackgroundMediaHub.shared.stopAudio()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(ReadingTheme.ink.opacity(0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("停止播放")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(ReadingTheme.surface.opacity(0.72))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(ReadingTheme.accent.opacity(0.18), lineWidth: 0.9)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+            }
+            .padding(.horizontal, 14)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+            .accessibilityIdentifier("media.floatingAudioDock")
+        }
+    }
+
+    private var subtitle: String {
+        let state = player.isLoading || player.isBuffering ? "正在加载" : (player.isPlaying ? "正在播放" : "已暂停")
+        if let title = session.chapter?.title, !title.isEmpty, title != session.reader.book.name {
+            return "\(state) · \(title)"
+        }
+        return state
+    }
+}
+
 /// Original floating dock displayed above the tab bar while background TTS is active.
 struct FloatingListeningDockView: View {
     @ObservedObject var manager: ListeningSessionManager

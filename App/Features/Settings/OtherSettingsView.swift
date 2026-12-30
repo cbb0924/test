@@ -9,6 +9,7 @@ struct OtherSettingsView: View {
     @AppStorage("bookshelfSort") private var bookshelfSort = 0
     @AppStorage("defaultHomePage") private var defaultHomePage = "bookshelf"
     @AppStorage("autoDetectImportShibboleth") private var autoDetectImportShibboleth = false
+    @AppStorage(MediaPlaybackPolicy.concurrentKey) private var concurrentMediaPlayback = false
     @State private var settings = ApplicationSettingsStore.shared.settings
     @State private var maintenance: Maintenance?
     @State private var isWorking = false
@@ -55,6 +56,12 @@ struct OtherSettingsView: View {
                 Toggle("返回前台自动识别剪贴板口令", isOn: $autoDetectImportShibboleth)
             } header: { Text("阅读口令") } footer: {
                 Text("开启后，仅在返回前台且剪贴板有变化时读取文字。系统可能请求粘贴权限，确认导入后才会下载规则。")
+            }
+            Section {
+                Toggle("音乐、朗读与视频同时播放", isOn: $concurrentMediaPlayback)
+                    .accessibilityIdentifier("settings.concurrentMediaPlayback")
+            } header: { Text("媒体播放") } footer: {
+                Text("开启后音乐、小说朗读和视频可以同时出声，互不打断；关闭时开始一种播放会暂停其他媒体，避免声音重叠。")
             }
             Section("网络与存储") {
                 NavigationLink {

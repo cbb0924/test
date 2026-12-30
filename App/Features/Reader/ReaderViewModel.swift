@@ -435,12 +435,14 @@ final class ReaderViewModel: ObservableObject {
     }
     var onlineSourceID: String? { source?.id }
     var isAudioBook: Bool {
+        if book.origin == "local" { return book.type == 1 }
         guard let source else { return false }
         return source.bookSourceType == 1 || (book.type == 1 && book.origin != "local" && source.id == book.origin)
     }
     /// Video / live sources (`bookSourceType == 4`): each chapter is an episode whose
     /// content rule resolves to a stream URL instead of text.
     var isVideoBook: Bool {
+        if book.origin == "local" { return book.type == 4 }
         guard let source else { return false }
         if detectedVideoBook { return true }
         return source.bookSourceType == 4 || (book.type == 4 && book.origin != "local" && source.id == book.origin)
@@ -916,9 +918,16 @@ final class ReaderViewModel: ObservableObject {
     /// Audio positions are milliseconds. Keep the raw request options and lyrics
     /// out of text conversion, replacement rules and character offset clamping.
     func loadAudioChapter(forceRefresh: Bool = false, clearCache: Bool = false) async throws -> ChapterContentReport {
-        guard isAudioBook, var source, let chapter = currentChapter, !chapter.isVolume else {
+        guard isAudioBook, let chapter = currentChapter, !chapter.isVolume else {
             return .init(diagnostics: [.init(severity: .error, code: "audio.chapter",
                                               message: "目录中没有可播放的章节。", rule: book.bookUrl)])
+        }
+        if book.origin == "local" {
+            return .init(title: chapter.title, content: chapter.url, pagesVisited: 1)
+        }
+        guard var source else {
+            return .init(diagnostics: [.init(severity: .error, code: "audio.source",
+                                              message: "未找到可用的音频书源。", rule: book.bookUrl)])
         }
         source.bookSourceType = 1
         let generation = chapterLoadGeneration
@@ -955,9 +964,16 @@ final class ReaderViewModel: ObservableObject {
     /// Video chapters resolve to a stream address; keep the raw content rule result
     /// away from text conversion, replacement rules and image parsing.
     func loadVideoChapter(forceRefresh: Bool = false, clearCache: Bool = false) async throws -> ChapterContentReport {
-        guard isVideoBook, var source, let chapter = currentChapter, !chapter.isVolume else {
+        guard isVideoBook, let chapter = currentChapter, !chapter.isVolume else {
             return .init(diagnostics: [.init(severity: .error, code: "video.chapter",
                                               message: "目录中没有可播放的章节。", rule: book.bookUrl)])
+        }
+        if book.origin == "local" {
+            return .init(title: chapter.title, content: chapter.url, pagesVisited: 1)
+        }
+        guard var source else {
+            return .init(diagnostics: [.init(severity: .error, code: "video.source",
+                                              message: "未找到可用的视频书源。", rule: book.bookUrl)])
         }
         source.bookSourceType = 4
         let generation = chapterLoadGeneration

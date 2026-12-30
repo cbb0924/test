@@ -24,6 +24,7 @@ struct RootTabView: View {
     @StateObject private var clipboard = ShibbolethClipboard()
     @StateObject private var tts = HttpTTSLibraryModel()
     @ObservedObject private var listeningManager = ListeningSessionManager.shared
+    @ObservedObject private var mediaHub = BackgroundMediaHub.shared
     @State private var wasInBackground = false
 
     private static let applyLaunchModuleOnce: Void = {
@@ -148,13 +149,31 @@ struct RootTabView: View {
         }
         .readingTabBarBackground()
         .overlay(alignment: .bottom) {
-            if listeningManager.showsFloatingDock {
-                FloatingListeningDockView(manager: listeningManager)
-                    .padding(.bottom, 58)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            VStack(spacing: 8) {
+                if let audio = mediaHub.audioSession, !mediaHub.audioAttached {
+                    FloatingAudioDockView(session: audio)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if listeningManager.showsFloatingDock {
+                    FloatingListeningDockView(manager: listeningManager)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .padding(.bottom, 58)
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: listeningManager.showsFloatingDock)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: mediaHub.audioAttached)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: mediaHub.audioSession?.id)
+        .fullScreenCover(item: $mediaHub.reopenTarget) { target in
+            ReadingNavigationStack {
+                switch target {
+                case .audio(let session):
+                    ReaderAudioView(session: session, onFinish: nil)
+                case .video(let session):
+                    ReaderVideoView(session: session, onFinish: nil)
+                }
+            }
+        }
         .fullScreenCover(item: $listeningManager.reopenRequest) { session in
             ReadingNavigationStack {
                 if let source = session.source, session.book.origin != "local" {
@@ -1219,6 +1238,20 @@ struct LocalBookImportReviewView: View {
                                         .padding(.vertical, 2)
                                         .background(ReadingTheme.coral.opacity(0.14), in: Capsule())
                                         .foregroundStyle(ReadingTheme.coral)
+                                } else if LocalBookService.isAudioFile(url) {
+                                    Text("音乐")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(ReadingTheme.accentSoft, in: Capsule())
+                                        .foregroundStyle(ReadingTheme.accent)
+                                } else if LocalBookService.isVideoFile(url) {
+                                    Text("视频")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(ReadingTheme.accentSoft, in: Capsule())
+                                        .foregroundStyle(ReadingTheme.accent)
                                 }
                             }
                         }
@@ -1233,7 +1266,7 @@ struct LocalBookImportReviewView: View {
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .navigationTitle("导入本地书")
+            .navigationTitle("导入本地文件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1301,7 +1334,7 @@ private struct EmptyBookshelfHero: View {
                 .foregroundStyle(ReadingTheme.ink)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 22)
-            Text("导入本地书，或添加书源后搜索书籍")
+            Text("导入本地书、音乐或视频，或添加书源后搜索书籍")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1312,7 +1345,7 @@ private struct EmptyBookshelfHero: View {
                     Image(systemName: "plus")
                         .font(.system(size: 19, weight: .medium))
                         .accessibilityHidden(true)
-                    Text("导入本地书")
+                    Text("导入本地文件")
                         .font(.headline)
                 }
                 .foregroundStyle(ReadingTheme.onAccent)

@@ -60,9 +60,11 @@ struct LocalBookDetailView: View {
                     HStack {
                         let ext = URL(string: book.bookUrl)?.pathExtension.uppercased() ?? "TXT"
                         let isComic = ["CBZ", "ZIP"].contains(ext) || book.type == 2
+                        let isAudio = book.type == 1
+                        let isVideo = book.type == 4
                         StatusPill(
-                            text: isComic ? "本地漫画 \(ext)" : "本地 \(ext)",
-                            systemImage: isComic ? "photo.on.rectangle.angled" : "doc.text.fill"
+                            text: isAudio ? "本地音乐 \(ext)" : (isVideo ? "本地视频 \(ext)" : (isComic ? "本地漫画 \(ext)" : "本地 \(ext)")),
+                            systemImage: isAudio ? "music.note" : (isVideo ? "play.rectangle.fill" : (isComic ? "photo.on.rectangle.angled" : "doc.text.fill"))
                         )
                         if let charset = book.charset { StatusPill(text: charset, color: ReadingTheme.coral, systemImage: "character") }
                     }

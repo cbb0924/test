@@ -1,4 +1,5 @@
 import AVFoundation
+@preconcurrency import AVKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -6,7 +7,7 @@ import UIKit
 import LegadoCore
 #endif
 
-private struct VideoQualityOption: Identifiable, Equatable {
+struct VideoQualityOption: Identifiable, Equatable {
     let id: String
     let title: String
     let peakBitRate: Double
@@ -32,7 +33,8 @@ private struct VideoAutoHideKey: Equatable {
 /// advances episodes. Mirrors `ReaderAudioSession`'s lifecycle so switching
 /// modules or leaving the reader releases the player.
 @MainActor
-private final class ReaderVideoSession: ObservableObject {
+final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preconcurrency AVPictureInPictureControllerDelegate {
+    let id = UUID()
     let reader: ReaderViewModel
     let player = AVPlayer()
     private let library: BookLibraryModel
@@ -49,6 +51,8 @@ private final class ReaderVideoSession: ObservableObject {
     @Published private(set) var qualityOptions: [VideoQualityOption] = [.auto]
     @Published private(set) var selectedQualityID = VideoQualityOption.auto.id
     @Published private(set) var currentQualityTitle = VideoQualityOption.auto.title
+    @Published private(set) var isPictureInPictureActive = false
+    @Published private(set) var canUsePictureInPicture = false
 
     private var loadTask: Task<Void, Never>?
     private var qualityTask: Task<Void, Never>?
@@ -62,11 +66,96 @@ private final class ReaderVideoSession: ObservableObject {
     private var lastSaveDate = Date.distantPast
     private var loadGeneration = 0
     private var resumesLiveOnForeground = false
+    private var pipController: AVPictureInPictureController?
+    private var retainedPlayerView: UIView?
+    private var viewAttached = false
+    private var backgroundHandoffRequested = false
+    private var restoreRequested = false
+    private var pendingAutoPlay = true
 
     init(reader: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel) {
         self.reader = reader
         self.library = library
         self.activity = activity
+        super.init()
+    }
+
+    var shouldContinueInBackground: Bool {
+        active && errorMessage == nil && player.currentItem != nil
+            && (backgroundHandoffRequested || pipController?.isPictureInPictureActive == true)
+    }
+
+    func markViewAppeared() {
+        viewAttached = true
+        backgroundHandoffRequested = false
+        restoreRequested = false
+    }
+
+    func markViewDisappeared() {
+        viewAttached = false
+    }
+
+    func attach(playerView: UIView, playerLayer: AVPlayerLayer) {
+        viewAttached = true
+        if retainedPlayerView === playerView, pipController != nil { return }
+        if let previous = pipController {
+            previous.delegate = nil
+            if previous.isPictureInPictureActive { previous.stopPictureInPicture() }
+        }
+        retainedPlayerView = playerView
+        let controller = AVPictureInPictureController(playerLayer: playerLayer)
+        controller?.delegate = self
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
+        pipController = controller
+        canUsePictureInPicture = controller != nil
+        isPictureInPictureActive = false
+    }
+
+    func startPictureInPicture() {
+        guard let controller = pipController, controller.isPictureInPicturePossible,
+              !controller.isPictureInPictureActive else { return }
+        controller.startPictureInPicture()
+    }
+
+    func togglePictureInPicture() {
+        guard let controller = pipController else { return }
+        if controller.isPictureInPictureActive {
+            controller.stopPictureInPicture()
+        } else {
+            startPictureInPicture()
+        }
+    }
+
+    /// 返回上一页时尝试把视频切入系统小窗，成功返回 true。
+    func beginPictureInPictureForHandoff() -> Bool {
+        guard let controller = pipController else { return false }
+        if controller.isPictureInPictureActive {
+            backgroundHandoffRequested = true
+            return true
+        }
+        guard player.currentItem != nil, errorMessage == nil, controller.isPictureInPicturePossible else { return false }
+        backgroundHandoffRequested = true
+        controller.startPictureInPicture()
+        return true
+    }
+
+    /// 其他媒体开始播放时暂停视频；即使视频仍在加载，也不会在就绪后自动播放。
+    func pauseForOtherMedia() {
+        guard active else { return }
+        pendingAutoPlay = false
+        let playing = player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if playing {
+            player.pause()
+            saveProgress(force: true)
+        }
+    }
+
+    func notifyDetached(onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
+        saveProgress(force: true)
+        if let onFinish {
+            let reader = reader
+            Task { @MainActor in onFinish(reader) }
+        }
     }
 
     var readableIndices: [Int] {
@@ -92,6 +181,16 @@ private final class ReaderVideoSession: ObservableObject {
         active = false
         resumesLiveOnForeground = false
         saveProgress(force: true)
+        let controller = pipController
+        pipController = nil
+        controller?.delegate = nil
+        if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
+        isPictureInPictureActive = false
+        canUsePictureInPicture = false
+        retainedPlayerView = nil
+        backgroundHandoffRequested = false
+        restoreRequested = false
+        viewAttached = false
         loadTask?.cancel()
         loadTask = nil
         qualityTask?.cancel()
@@ -105,7 +204,7 @@ private final class ReaderVideoSession: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         UIApplication.shared.isIdleTimerDisabled = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        BackgroundMediaHub.shared.deactivateAudioSessionIfIdle()
         if let onFinish {
             let reader = reader
             Task { @MainActor in onFinish(reader) }
@@ -141,8 +240,11 @@ private final class ReaderVideoSession: ObservableObject {
     func togglePlayPause() {
         guard active else { return }
         if player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            pendingAutoPlay = false
             player.pause()
         } else {
+            BackgroundMediaHub.shared.videoWillStart()
+            pendingAutoPlay = true
             player.play()
         }
     }
@@ -162,7 +264,19 @@ private final class ReaderVideoSession: ObservableObject {
         saveProgress(force: true)
     }
 
+    func handleBackground() {
+        if pipController?.isPictureInPictureActive == true { return }
+        let playing = player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if playing, errorMessage == nil, let controller = pipController, controller.isPictureInPicturePossible {
+            backgroundHandoffRequested = true
+            controller.startPictureInPicture()
+            return
+        }
+        pauseForBackground()
+    }
+
     func resumeAfterBackground() {
+        if pipController?.isPictureInPictureActive == true { return }
         guard active, resumesLiveOnForeground else {
             resumesLiveOnForeground = false
             return
@@ -172,14 +286,64 @@ private final class ReaderVideoSession: ObservableObject {
         if errorMessage != nil || player.currentItem == nil {
             load()
         } else {
+            BackgroundMediaHub.shared.videoWillStart()
+            pendingAutoPlay = true
             player.play()
         }
     }
 
     private func configureAudioSession() {
+        BackgroundMediaHub.shared.videoWillStart()
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+        let options: AVAudioSession.CategoryOptions = MediaPlaybackPolicy.allowsConcurrentPlayback
+            ? [.allowAirPlay, .mixWithOthers]
+            : [.allowAirPlay]
+        try? session.setCategory(.playback, mode: .moviePlayback, options: options)
         try? session.setActive(true)
+    }
+
+    // MARK: - Picture in Picture
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        isPictureInPictureActive = true
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        isPictureInPictureActive = true
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        isPictureInPictureActive = false
+        let handoff = backgroundHandoffRequested
+        backgroundHandoffRequested = false
+        guard handoff else { return }
+        if viewAttached {
+            pauseForBackground()
+        } else {
+            BackgroundMediaHub.shared.stopVideo(self)
+        }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        isPictureInPictureActive = false
+        let restoring = restoreRequested
+        restoreRequested = false
+        backgroundHandoffRequested = false
+        if !restoring && !viewAttached {
+            BackgroundMediaHub.shared.stopVideo(self)
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping @Sendable (Bool) -> Void
+    ) {
+        restoreRequested = true
+        if !viewAttached {
+            BackgroundMediaHub.shared.requestReopenVideo(self)
+        }
+        completionHandler(true)
     }
 
     private func installObservers() {
@@ -280,6 +444,13 @@ private final class ReaderVideoSession: ObservableObject {
         let source = reader.imageSource
         loadTask = Task { [weak self, reader] in
             do {
+                // 本地导入的视频直接使用文件 URL 播放，不走书源规则解析。
+                if reader.book.origin == "local", let localURL = URL(string: chapter.url), localURL.isFileURL {
+                    guard let self, self.active, generation == self.loadGeneration else { return }
+                    let stream = ResolvedVideoStream(url: localURL, headers: [:])
+                    self.startPlayback(stream: stream, resumeMilliseconds: max(reader.requestedPosition, 0))
+                    return
+                }
                 let report = try await reader.loadVideoChapter()
                 try Task.checkCancellation()
                 guard let self, self.active, generation == self.loadGeneration else { return }
@@ -317,6 +488,7 @@ private final class ReaderVideoSession: ObservableObject {
         errorMessage = nil
         currentTime = 0
         duration = 0
+        pendingAutoPlay = true
         let options: [String: Any] = stream.headers.isEmpty ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]
         let asset = AVURLAsset(url: stream.url, options: options)
         let item = AVPlayerItem(asset: asset)
@@ -341,7 +513,10 @@ private final class ReaderVideoSession: ObservableObject {
                     let live = !(rawDuration.isFinite && rawDuration > 0)
                     self.isLive = live
                     self.duration = live ? 0 : rawDuration
-                    if live { self.player.play() }
+                    if live, self.pendingAutoPlay {
+                        BackgroundMediaHub.shared.videoWillStart()
+                        self.player.play()
+                    }
                 case .failed:
                     self.isLoading = false
                     self.errorMessage = error ?? "视频加载失败。"
@@ -376,7 +551,10 @@ private final class ReaderVideoSession: ObservableObject {
                 }
             }
             self.isLoading = false
-            self.player.play()
+            if self.pendingAutoPlay {
+                BackgroundMediaHub.shared.videoWillStart()
+                self.player.play()
+            }
         }
     }
 
@@ -514,18 +692,19 @@ private final class ReaderVideoSession: ObservableObject {
 /// transport controls, so the reader can show a single custom overlay (with
 /// auto-hide and screen lock) instead of stacking two control bars.
 private struct VideoPlayerSurface: UIViewRepresentable {
-    let player: AVPlayer
+    let session: ReaderVideoSession
 
     func makeUIView(context: Context) -> PlayerView {
         let view = PlayerView()
         view.backgroundColor = .black
         view.playerLayer.videoGravity = .resizeAspect
-        view.playerLayer.player = player
+        view.playerLayer.player = session.player
+        session.attach(playerView: view, playerLayer: view.playerLayer)
         return view
     }
 
     func updateUIView(_ view: PlayerView, context: Context) {
-        if view.playerLayer.player !== player { view.playerLayer.player = player }
+        if view.playerLayer.player !== session.player { view.playerLayer.player = session.player }
     }
 
     final class PlayerView: UIView {
@@ -551,6 +730,11 @@ struct ReaderVideoView: View {
     init(model: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel,
          onFinish: (@MainActor (ReaderViewModel) -> Void)? = nil) {
         _session = StateObject(wrappedValue: ReaderVideoSession(reader: model, library: library, activity: activity))
+        self.onFinish = onFinish
+    }
+
+    init(session: ReaderVideoSession, onFinish: (@MainActor (ReaderViewModel) -> Void)? = nil) {
+        _session = StateObject(wrappedValue: session)
         self.onFinish = onFinish
     }
 
@@ -582,15 +766,18 @@ struct ReaderVideoView: View {
         .statusBarHidden(true)
         .readingHomeIndicatorHidden(true)
         .onAppear {
+            session.markViewAppeared()
+            BackgroundMediaHub.shared.attachVideoView(session)
             session.start()
             ReaderScreenOrientation.beginVideoOrientation()
         }
         .onDisappear {
             ReaderScreenOrientation.endVideoOrientation()
-            session.stop(onFinish: onFinish)
+            session.markViewDisappeared()
+            BackgroundMediaHub.shared.detachVideoView(session, onFinish: onFinish)
         }
         .onChange(of: phase) { phase in
-            if phase == .background { session.pauseForBackground() }
+            if phase == .background { session.handleBackground() }
             else if phase == .active { session.resumeAfterBackground() }
         }
         .onChange(of: session.chapterTitle) { _ in
@@ -765,7 +952,10 @@ struct ReaderVideoView: View {
 
     private func topBar(landscape: Bool) -> some View {
         HStack(spacing: 10) {
-            circleButton(systemName: "chevron.backward", label: "返回") { dismiss() }
+            circleButton(systemName: "chevron.backward", label: "返回") {
+                _ = session.beginPictureInPictureForHandoff()
+                dismiss()
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.reader.book.name)
                     .font(.system(size: 15, weight: .semibold))
@@ -789,6 +979,12 @@ struct ReaderVideoView: View {
             }
             if session.qualityOptions.count > 1 {
                 qualityMenu
+            }
+            if session.canUsePictureInPicture {
+                circleButton(systemName: session.isPictureInPictureActive ? "pip.exit" : "pip.enter",
+                             label: session.isPictureInPictureActive ? "退出小窗播放" : "小窗播放") {
+                    session.togglePictureInPicture()
+                }
             }
             circleButton(systemName: "lock.open.fill", label: "锁定屏幕") { lockScreen() }
             circleButton(
@@ -935,7 +1131,7 @@ struct ReaderVideoView: View {
 
     private var playerArea: some View {
         ZStack {
-            VideoPlayerSurface(player: session.player)
+            VideoPlayerSurface(session: session)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let error = session.errorMessage {
                 VStack(spacing: 14) {

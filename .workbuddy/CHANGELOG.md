@@ -18,7 +18,7 @@
   - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`
   - `.github/workflows/build-ipa.yml`、`scripts/ci_ipa.py`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`scripts/ci_ipa.py` 通过 `py_compile`；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与真机交互/流畅度以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `382c777`（功能提交 `f2995c9`，编译修复 `382c777`：`ReadingRefreshIcon` 移出 `View` 扩展并补充显式初始化方法），GitHub Actions `Build IPA` [run #35](https://github.com/cbb0924/test/actions/runs/52858382702) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`，SHA256 `3dae739427dc728f4fd912964394e2c36d7d12a8c92d46f31412b246a51cd33f`。
 
 ## 2026-12-31（隐藏分组过滤补齐阅读记录 / 统计 / 搜索 + 侧边栏交互修复 + 按钮整块可点规则）
 

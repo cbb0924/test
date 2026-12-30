@@ -23,7 +23,7 @@
   - `Sources/LegadoCore/Domain/LibraryModels.swift`、`Sources/LegadoCore/Book/AudioBookModels.swift`
   - `.workbuddy/CHANGELOG.md`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、括号 / 花括号静态平衡检查通过（`RootTabView` 历史正则字符串除外）、`git diff --check` 通过；本机为 Windows 无 Xcode，实际 UI 拖动、滚动条、侧边栏吸附与低频采样耗电需在 IPA 构建安装后验证。
-- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+- **构建记录**：功能提交 `4965de3` + 编译修复 `c60a3ef`（修复侧边栏收起按钮 frame 参数组合；run #23 因 macOS runner 排队超时被取消后重新触发），GitHub Actions `Build IPA` [run #24](https://github.com/cbb0924/test/actions/runs/52712970315) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（38 MB，SHA256 `5af5b6574c83cc26666cb6e612ced14cd9aa8d8149d91b69860aa88c9186a98c`）。
 
 ## 2026-12-30（阅读模块：音乐后台播放悬浮栏 + 锁屏/灵动岛媒体信息 + 视频小窗 + 媒体同时播放开关 + 本地音视频导入）
 

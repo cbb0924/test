@@ -32,7 +32,7 @@
   - `Tests/LegadoAppModelsTests/ModuleSwitchTests.swift`
   - `.workbuddy/RULES.md`、`.workbuddy/CHANGELOG.md`、`docs/DEVELOPMENT.md`
 - **验证**：红果 4 个 JS 资源 `node --check` 通过；`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；红果资源目录 JSON 校验通过；Swift 改动文件括号/花括号静态平衡检查通过；`git diff --check` 与尾随空格检查干净。
-- **构建记录**：随本次提交触发 GitHub Actions `Build IPA`，成功后补充运行链接与 IPA 校验信息。
+- **构建记录**：commit `cb43612`（其后仅 `8cec8f7` 规则文档提交带 `[skip ci]`），GitHub Actions `Build IPA` [run #16](https://github.com/cbb0924/test/actions/runs/52669000753) 结论 `success`（前两次排队 15 分钟未分配到 macOS runner 被系统取消，第 3 次重跑成功）；产物 `artifacts/legado-unsigned.ipa`（SHA256 `67b0d110b306b0eb3dd5d8ecb036126ca18f2f4d0e89550fa019694cb34f2004`）。
 
 ## 2026-12-30（视频返回闪黑修复 + 直播书源原生播放 + 双电脑路径规则）
 
@@ -54,7 +54,7 @@
   - `Tests/LegadoCoreTests/RSSRegressionTests.swift`、`Tests/LegadoAppModelsTests/RSSLibraryRegressionTests.swift`
   - `.workbuddy/RULES.md`、`.workbuddy/CHANGELOG.md`、`Legado.xcodeproj/project.pbxproj`、`Package.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`App/Resources` JSON 校验通过；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净；新增 RSS 直播解析与播放进度测试随 CI 构建校验。
-- **构建记录**：随本次提交触发 GitHub Actions `Build IPA`，成功后补充运行链接与 IPA 校验信息。
+- **构建记录**：commit `31d496f` 触发的 run #12 经确认取消；本次改动随后随红果模块集成提交 `cb43612` 一并编译，GitHub Actions `Build IPA` [run #16](https://github.com/cbb0924/test/actions/runs/52669000753) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `67b0d110b306b0eb3dd5d8ecb036126ca18f2f4d0e89550fa019694cb34f2004`）。
 
 ## 2026-12-30（项目规则同步与路径更新）
 

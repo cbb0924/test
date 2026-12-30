@@ -18,7 +18,7 @@
   - `Tests/LegadoCoreTests/AudioBookTests.swift`（转义 Base64 提取、书源规则回退与缓存读写测试）
   - `.workbuddy/CHANGELOG.md`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；已用线上 `higequ.com` 播放页 HTML 验证新正则能解码出可访问的 kuwo CDN 音频直链（HTTP 206，`audio/mpeg`）；本机为 Windows 无 Xcode，音频缓存实际下载 / 离线播放与旧缓存刷新需在 IPA 构建安装后验证。
-- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+- **构建记录**：提交 `fb62e2e`，GitHub Actions `Build IPA` [run #25](https://github.com/cbb0924/test/actions/runs/52718239495) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `d8d1ef0563f2717aa92e84e9c113260dddd18b27ac53fb6593998c33cc0aba0c`）。
 
 ## 2026-12-30（我的设置搜索 + 侧边功能栏 + 阅读悬浮栏优化 + 自绘可拖动滚动条 + 音乐列表循环默认）
 

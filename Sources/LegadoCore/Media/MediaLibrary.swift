@@ -151,7 +151,7 @@ public final class MediaLibraryStore: ObservableObject {
             folders.append(MediaFolder(kind: kind, name: kind.defaultFolderName, order: 0))
             changed = true
         }
-        if changed { try? persist() }
+        if changed { _ = try? persist() }
     }
 
     @discardableResult

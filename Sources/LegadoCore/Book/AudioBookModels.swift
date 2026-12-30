@@ -509,10 +509,9 @@ public final class AudioTrackCache {
     public func remove(forKey key: String) {
         let id = Self.digest(key)
         try? FileManager.default.removeItem(at: cacheDirectory(forKey: key))
-        if var index = indexEntries ?? loadIndexIfNeeded() {
-            index.removeAll { $0.id == id }
-            saveIndex(index)
-        }
+        var index = loadIndexIfNeeded()
+        index.removeAll { $0.id == id }
+        saveIndex(index)
     }
 
     /// 删除指定缓存目录（用于「整书离线」页移除单条音频缓存）。

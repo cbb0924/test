@@ -20,7 +20,7 @@
   - `Sources/LegadoCore/Book/ChapterImages.swift`、`Sources/LegadoCore/Media/MediaLibrary.swift`、`GalleryCacheService.swift`、`Sources/LegadoCore/Persistence/ReadingActivityRepository.swift`
   - `Tests/LegadoCoreTests/SourceGroupLockStoreTests.swift`（新建）、`Package.swift`、`Legado.xcodeproj/project.pbxproj`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动及新增文件无尾随空格、`git diff --check` 通过；新增 `SourceGroupLockStoreTests` 覆盖分组独立密码与重启重锁、`lockAll`/`lockGroup`/`removeLock`、短密码拒绝、多分组与未分组映射、图库缓存来源记录、阅读时间轴排除隐藏书籍；`Legado.xcodeproj/project.pbxproj` 已登记 `SourceGroupLockStore.swift` 与 `GroupLockViews.swift`，`Package.swift` 的 `LegadoAppModels` 已排除 `Sources/GroupLockViews.swift`；本机为 Windows 无 Xcode，编译与实机效果以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `738b41c`（功能提交 `961816d`，随后修复 `SourceGroupLockError` 的并发隔离与书源分组绑定可选值编译错误），GitHub Actions `Build IPA` [run #31](https://github.com/cbb0924/test/actions/runs/52841402513) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（SHA256 `72ba4a0736977ef9f279cffbef65c583ae927e475b96ddc2d0add4b469e151ce`）。
 
 ## 2026-12-30（书架列数记忆 + 发现页书源分组 + 后台缓存与全局缓存状态条 + 置顶动效统一 + 书源兼容与审计）
 

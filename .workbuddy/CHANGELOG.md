@@ -21,7 +21,7 @@
   - `Sources/LegadoCore/LocalBook/LocalBookService.swift`
   - `.workbuddy/CHANGELOG.md`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、括号 / 花括号静态平衡检查通过、`git diff --check` 通过；本机为 Windows 无 Xcode，Swift 实际编译与真机播放 / 画中画 / 灵动岛交互需在 IPA 构建安装后验证。
-- **构建记录**：待 GitHub Actions `Build IPA` 构建完成后补充提交、运行链接与产物校验值。
+- **构建记录**：功能提交 `fd8ccca`（其后 `48ed450` 补充 `AVFoundation` 导入、`194fe7a` 修复 `LocalBookService` 扩展名集合类型推断，流水线中途失败日志已修复重跑），GitHub Actions `Build IPA` [run #21](https://github.com/cbb0924/test/actions/runs/52699542130) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`（38 MB，SHA256 `b0592b8d0208fdb166dbe277659bd5770cf37d0676b4dc57878f0d62b5ea5e7d`）。
 
 ## 2026-12-30（红果去更新与默认页签 + 视频/音乐书源修复 + 发现页与网络浏览器优化）
 

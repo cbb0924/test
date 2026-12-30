@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct AudioChapter: Sendable {
@@ -48,7 +49,7 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
     @Published private(set) var cacheState: AudioCacheState = .none
     @Published var saveError: String?
     private var loading: Task<Void, Never>?
-    private var cacheTask: Task<Void, Never>?
+    private var cacheObservers: Set<AnyCancellable> = []
     private var pendingWrite: Task<Void, Never>?
     private var active = false
     private var switching = false
@@ -118,17 +119,18 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
             savedPosition = nil
         }
         player.beginLoading()
+        observeCacheStore()
         load()
     }
 
     func stop(onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
         guard active else { return }
         loading?.cancel()
-        cacheTask?.cancel()
-        cacheTask = nil
         player.stop()
         checkpoint(continuing: false)
         active = false
+        // 退出播放页只取消状态订阅，音频缓存任务继续在后台运行。
+        cacheObservers.removeAll()
         BackgroundMediaHub.shared.deactivateAudioSessionIfIdle()
         reader.stopBackgroundReading()
         if let onFinish { notifyFinish(onFinish) }
@@ -169,10 +171,8 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
     func reload(clearCache: Bool = false) {
         guard active, !switching else { return }
         if clearCache, let key = cacheKey {
-            cacheTask?.cancel()
-            cacheTask = nil
             AudioTrackCache.shared.remove(forKey: key)
-            cacheState = .none
+            refreshCacheState()
         }
         player.beginLoading()
         load(forceRefresh: true, clearCache: clearCache)
@@ -180,9 +180,7 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
 
     private func load(forceRefresh: Bool = false, clearCache: Bool = false) {
         loading?.cancel()
-        cacheTask?.cancel()
-        cacheTask = nil
-        cacheState = .none
+        refreshCacheState()
         chapter = nil
         lastSave = .distantPast
         guard let current = reader.currentChapter, !current.isVolume, !current.isStandaloneAudioSubtitle else {
@@ -234,14 +232,14 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
                 guard let self, !Task.isCancelled, active else { return }
                 let cached = key.flatMap({ AudioTrackCache.shared.cachedStreams(forKey: $0) })
                 if !forceRefresh, let cached {
-                    self.cacheState = .cached
+                    self.refreshCacheState()
                     let cachedChapter = AudioChapter(title: prepared.title, streams: cached,
                                                      lyrics: prepared.lyrics, supplement: prepared.supplement)
                     self.chapter = cachedChapter
                     player.load(streams: cached, book: reader.book, source: source,
                                 chapterTitle: cachedChapter.title, savedMilliseconds: position)
                 } else {
-                    self.cacheState = cached == nil ? .none : .cached
+                    self.refreshCacheState()
                     self.chapter = prepared
                     player.load(streams: prepared.streams, book: reader.book, source: source,
                                 chapterTitle: prepared.title, savedMilliseconds: position)
@@ -269,47 +267,54 @@ final class ReaderAudioSession: ObservableObject, Identifiable {
 
     func cacheCurrent() {
         guard let key = cacheKey, let current = chapter, !current.streams.isEmpty else { return }
-        if case .downloading = cacheState { return }
-        if case .cached = cacheState { return }
-        cacheTask?.cancel()
-        cacheState = .downloading(0)
-        let streams = current.streams
-        let bookName = reader.book.name
-        cacheTask = Task { [weak self] in
-            do {
-                _ = try await AudioTrackCache.shared.store(
-                    streams: streams, forKey: key, title: current.title,
-                    bookName: bookName, chapterTitle: current.title
-                ) { [weak self] progress in
-                    guard let self, self.cacheKey == key else { return }
-                    self.cacheState = .downloading(min(max(progress, 0), 1))
-                }
-                guard !Task.isCancelled, let self, self.cacheKey == key else { return }
-                self.cacheState = .cached
-            } catch {
-                guard let self, self.cacheKey == key else { return }
-                if Task.isCancelled || self.cacheState == .cached {
-                    if self.cacheState != .cached { self.cacheState = .none }
-                    return
-                }
-                self.cacheState = .failed(error.localizedDescription)
-            }
-        }
+        if AudioTrackCache.shared.activeTask(forKey: key) != nil { return }
+        if AudioTrackCache.shared.cachedStreams(forKey: key) != nil { return }
+        AudioTrackCache.shared.startCaching(
+            streams: current.streams, forKey: key, title: current.title,
+            bookName: reader.book.name, chapterTitle: current.title
+        )
+        refreshCacheState()
     }
 
     func cancelCache() {
-        guard case .downloading = cacheState else { return }
-        cacheTask?.cancel()
-        cacheTask = nil
-        cacheState = .none
+        guard let key = cacheKey else { return }
+        AudioTrackCache.shared.cancelCaching(forKey: key)
+        refreshCacheState()
     }
 
     func removeCachedCurrent() {
         guard let key = cacheKey else { return }
-        cacheTask?.cancel()
-        cacheTask = nil
         AudioTrackCache.shared.remove(forKey: key)
-        cacheState = .none
+        AudioTrackCache.shared.clearTaskError(forKey: key)
+        refreshCacheState()
+    }
+
+    private func observeCacheStore() {
+        cacheObservers.removeAll()
+        let store = AudioTrackCache.shared
+        store.$tasks
+            .sink { [weak self] _ in self?.refreshCacheState() }
+            .store(in: &cacheObservers)
+        store.$taskErrors
+            .sink { [weak self] _ in self?.refreshCacheState() }
+            .store(in: &cacheObservers)
+    }
+
+    private func refreshCacheState() {
+        guard active else { return }
+        guard let key = cacheKey else {
+            cacheState = .none
+            return
+        }
+        if let task = AudioTrackCache.shared.activeTask(forKey: key) {
+            cacheState = .downloading(task.progress)
+        } else if AudioTrackCache.shared.cachedStreams(forKey: key) != nil {
+            cacheState = .cached
+        } else if let message = AudioTrackCache.shared.taskError(forKey: key) {
+            cacheState = .failed(message)
+        } else {
+            cacheState = .none
+        }
     }
 
     /// 把当前播放的章节加入音乐歌单文件夹，供歌单跨书循环或列表播放。

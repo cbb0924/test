@@ -55,7 +55,9 @@ private struct ReaderModuleLifecycle: AppModuleLifecycle {
         ListeningSessionManager.shared.stopSession()
         BackgroundMediaHub.shared.stopAll()
         MediaQueuePlaybackCenter.stopAll()
-        // 停止视频缓存使用的本地回环 HTTP 服务，避免切换模块后仍在后台监听。
+        // 停止视频/音频后台缓存任务与视频缓存使用的本地回环 HTTP 服务，避免切换模块后仍在后台下载或监听。
+        VideoCacheStore.shared.cancelAll()
+        AudioTrackCache.shared.cancelAll()
         Task { await VideoCacheStore.shared.stopServer() }
     }
 }

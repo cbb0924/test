@@ -87,6 +87,7 @@ struct OfflineBooksView: View {
     @EnvironmentObject private var sources: SourceLibraryModel
     @EnvironmentObject private var activity: ReadingActivityModel
     @ObservedObject private var videoCache = VideoCacheStore.shared
+    @ObservedObject private var audioCache = AudioTrackCache.shared
     @ObservedObject private var mediaLibrary = MediaLibraryStore.shared
     @State private var progress: [OfflineEditionProgress] = []
     @State private var scope = OfflineEditions.Scope.nextTen
@@ -174,8 +175,15 @@ struct OfflineBooksView: View {
                 }
             }
             if showsMusic {
+                if !audioCache.tasks.isEmpty {
+                    Section("音乐缓存任务（\(audioCache.tasks.count)）") {
+                        ForEach(audioCache.tasks) { task in
+                            audioTaskRow(task)
+                        }
+                    }
+                }
                 Section("音乐缓存（\(audioEntries.count)）") {
-                    if audioEntries.isEmpty {
+                    if audioEntries.isEmpty && audioCache.tasks.isEmpty {
                         Text("还没有缓存的音乐，在音乐播放页点缓存后会记录在这里。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -185,8 +193,15 @@ struct OfflineBooksView: View {
                 }
             }
             if showsVideo {
+                if !videoCache.tasks.isEmpty {
+                    Section("视频缓存任务（\(videoCache.tasks.count)）") {
+                        ForEach(videoCache.tasks) { task in
+                            videoTaskRow(task)
+                        }
+                    }
+                }
                 Section("视频缓存（\(videoCache.records.count)）") {
-                    if videoCache.records.isEmpty {
+                    if videoCache.records.isEmpty && videoCache.tasks.isEmpty {
                         Text("还没有缓存的视频，在视频播放页右上角菜单点「缓存本集」。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -270,6 +285,9 @@ struct OfflineBooksView: View {
         } message: { folder in
             Text("将删除「\(folder.name)」及其中 \(mediaLibrary.items(inFolder: folder.id).count) 张图片，无法恢复。")
         }
+        .onChange(of: audioCache.tasks) { tasks in
+            if tasks.isEmpty { reloadAudioEntries() }
+        }
         .task {
             exportedIDs = Set(UserDefaults.standard.stringArray(forKey: Self.exportedDefaultsKey) ?? [])
             reloadAudioEntries()
@@ -330,6 +348,56 @@ struct OfflineBooksView: View {
                 Spacer()
                 Button("移除下载", role: .destructive) { removal = item }
             }.buttonStyle(.borderless)
+        }
+    }
+
+    private func audioTaskRow(_ task: AudioCacheTask) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(task.displayTitle).font(.headline).lineLimit(2)
+                MediaTypeTag(text: "音乐", systemImage: "music.note", color: ReadingTheme.coral)
+                Text("缓存中").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(ReadingTheme.accent.opacity(0.14), in: Capsule())
+            }
+            if !task.displaySubtitle.isEmpty, task.displaySubtitle != task.displayTitle {
+                Text(task.displaySubtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            ProgressView(value: task.progress)
+            HStack {
+                Text("\(Int((task.progress * 100).rounded()))%")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button("取消缓存", role: .destructive) {
+                    audioCache.cancelCaching(forKey: task.key)
+                }.buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func videoTaskRow(_ task: VideoCacheTask) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(task.displayTitle).font(.headline).lineLimit(2)
+                MediaTypeTag(text: "视频", systemImage: "play.rectangle", color: ReadingTheme.accent)
+                Text("缓存中").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(ReadingTheme.accent.opacity(0.14), in: Capsule())
+            }
+            if !task.displaySubtitle.isEmpty, task.displaySubtitle != task.displayTitle {
+                Text(task.displaySubtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            ProgressView(value: task.progress)
+            HStack {
+                Text("\(Int((task.progress * 100).rounded()))%")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button("取消缓存", role: .destructive) {
+                    videoCache.cancel(id: task.id)
+                }.buttonStyle(.borderless)
+            }
         }
     }
 

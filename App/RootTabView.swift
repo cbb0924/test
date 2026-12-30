@@ -321,6 +321,8 @@ private struct BookshelfView: View {
     @State private var showsBookOrder = false
     @State private var showsShelfMenu = false
     @AppStorage("bookshelfLayout") private var bookshelfLayout = BookshelfGridLayout.automatic
+    // 记住上一次选择的宫格列数；列表/宫格切换时恢复用户设置，而不是退回自动列数。
+    @AppStorage("bookshelfLastGridLayout") private var lastGridLayout = BookshelfGridLayout.automatic
     @AppStorage("bookshelfSort") private var bookshelfSort = 0
     @AppStorage("showBookshelfUnreadCount") private var showUnreadCount = false
 
@@ -424,6 +426,12 @@ private struct BookshelfView: View {
             if let selectedGroupID, !visible.contains(where: { $0.id == selectedGroupID }) {
                 self.selectedGroupID = visible.first?.id
             }
+        }
+        .onAppear {
+            if bookshelfLayout.hasPrefix("grid") { lastGridLayout = bookshelfLayout }
+        }
+        .onChange(of: bookshelfLayout) { layout in
+            if layout.hasPrefix("grid") { lastGridLayout = layout }
         }
         .refreshable {
             guard currentGroup.enableRefresh else { return }
@@ -540,7 +548,10 @@ private struct BookshelfView: View {
             Spacer()
             HStack(spacing: 0) {
                 Button {
-                    if !bookshelfLayout.hasPrefix("grid") { bookshelfLayout = BookshelfGridLayout.automatic }
+                    if !bookshelfLayout.hasPrefix("grid") {
+                        bookshelfLayout = lastGridLayout == "list" || lastGridLayout == "compact"
+                            ? BookshelfGridLayout.automatic : lastGridLayout
+                    }
                 } label: {
                     Image(systemName: "square.grid.2x2.fill")
                         .foregroundStyle(bookshelfLayout.hasPrefix("grid") ? ReadingTheme.accent : .secondary)
@@ -705,6 +716,7 @@ private struct BookshelfActionSheet: View {
                                         .foregroundStyle(ReadingTheme.accent)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -728,10 +740,11 @@ private struct BookshelfActionSheet: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .foregroundStyle(.primary)
-                .frame(minHeight: 32)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contentShape(Rectangle())
     }
 
     private func run(_ action: Action) {

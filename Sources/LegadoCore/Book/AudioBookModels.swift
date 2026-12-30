@@ -1,6 +1,10 @@
+import Combine
 import Foundation
 import CryptoKit
 import SwiftSoup
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public enum AudioPlayMode: Int, Codable, CaseIterable, Identifiable, Sendable {
     case listEndStop = 0
@@ -448,9 +452,41 @@ public struct AudioCacheEntry: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// 正在后台执行的音频缓存任务；退出音乐播放页不会中断。
+public struct AudioCacheTask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let key: String
+    public let title: String
+    public let bookName: String
+    public let chapterTitle: String
+    public var progress: Double
+    public let startedAt: TimeInterval
+
+    public var displayTitle: String {
+        if !title.isEmpty { return title }
+        if !chapterTitle.isEmpty { return chapterTitle }
+        return bookName.isEmpty ? "音频缓存" : bookName
+    }
+
+    public var displaySubtitle: String {
+        bookName.isEmpty ? "音频缓存" : bookName
+    }
+
+    public init(id: String, key: String, title: String, bookName: String, chapterTitle: String,
+                progress: Double = 0, startedAt: TimeInterval = 0) {
+        self.id = id
+        self.key = key
+        self.title = title
+        self.bookName = bookName
+        self.chapterTitle = chapterTitle
+        self.progress = progress
+        self.startedAt = startedAt
+    }
+}
+
 /// 将当前音乐/听书章节的音频流缓存到本地，供播放页离线复用；缓存按书籍与章节地址区分。
 @MainActor
-public final class AudioTrackCache {
+public final class AudioTrackCache: ObservableObject {
     public enum CacheError: LocalizedError, Sendable {
         case emptyStreams
         case invalidAudio
@@ -469,9 +505,16 @@ public final class AudioTrackCache {
 
     public static let shared = AudioTrackCache()
 
+    @Published public private(set) var tasks: [AudioCacheTask] = []
+    @Published public private(set) var taskErrors: [String: String] = [:]
+
     private let baseDirectory: URL
     private let transport: any StreamingHTTPTransport
     private var indexEntries: [AudioCacheEntry]?
+    private var running: [String: Task<Void, Never>] = [:]
+#if canImport(UIKit)
+    private var backgroundAssertion: UIBackgroundTaskIdentifier = .invalid
+#endif
 
     private var indexFile: URL { baseDirectory.appendingPathComponent("index.json") }
 
@@ -506,7 +549,127 @@ public final class AudioTrackCache {
         return entries.map { AudioStreamRequest(url: $0.1, headers: [:]) }
     }
 
+    public func activeTask(forKey key: String) -> AudioCacheTask? {
+        let id = Self.digest(key)
+        return tasks.first { $0.id == id }
+    }
+
+    public func taskError(forKey key: String) -> String? {
+        taskErrors[Self.digest(key)]
+    }
+
+    public func clearTaskError(forKey key: String) {
+        taskErrors.removeValue(forKey: Self.digest(key))
+    }
+
+    /// 在后台开始缓存音频；任务由缓存仓库持有，退出播放页不会取消。
+    public func startCaching(
+        streams: [AudioStreamRequest],
+        forKey key: String,
+        title: String = "",
+        bookName: String = "",
+        chapterTitle: String = ""
+    ) {
+        guard !streams.isEmpty else { return }
+        let id = Self.digest(key)
+        if tasks.contains(where: { $0.id == id }) { return }
+        taskErrors.removeValue(forKey: id)
+        let descriptor = AudioCacheTask(
+            id: id, key: key, title: title, bookName: bookName, chapterTitle: chapterTitle,
+            progress: 0, startedAt: Date().timeIntervalSince1970
+        )
+        tasks.insert(descriptor, at: 0)
+        CacheActivityCenter.shared.update(
+            kind: .music, id: id, title: descriptor.displayTitle, detail: "音频缓存", progress: 0
+        )
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.store(
+                    streams: streams, forKey: key, title: title, bookName: bookName, chapterTitle: chapterTitle
+                ) { [weak self] progress in
+                    self?.updateTaskProgress(id: id, value: progress)
+                }
+                guard self.running[id] != nil else { return }
+                self.running[id] = nil
+                self.tasks.removeAll { $0.id == id }
+                CacheActivityCenter.shared.finish(kind: .music, id: id)
+                self.endBackgroundAssertionIfNeeded()
+            } catch {
+                guard self.running[id] != nil else { return }
+                self.running[id] = nil
+                self.tasks.removeAll { $0.id == id }
+                CacheActivityCenter.shared.finish(kind: .music, id: id)
+                self.endBackgroundAssertionIfNeeded()
+                if !(error is CancellationError) && !Task.isCancelled {
+                    self.taskErrors[id] = error.localizedDescription
+                }
+            }
+        }
+        running[id] = task
+        beginBackgroundAssertionIfNeeded()
+    }
+
+    public func cancelCaching(forKey key: String) {
+        let id = Self.digest(key)
+        running.removeValue(forKey: id)?.cancel()
+        tasks.removeAll { $0.id == id }
+        taskErrors.removeValue(forKey: id)
+        CacheActivityCenter.shared.finish(kind: .music, id: id)
+        endBackgroundAssertionIfNeeded()
+    }
+
+    /// 切换模块时停止全部后台音频缓存任务。
+    public func cancelAll() {
+        for id in Array(running.keys) {
+            if let task = tasks.first(where: { $0.id == id }) {
+                cancelCaching(forKey: task.key)
+            } else {
+                running.removeValue(forKey: id)?.cancel()
+            }
+        }
+        tasks.removeAll()
+        taskErrors.removeAll()
+        CacheActivityCenter.shared.clear(.music)
+        endBackgroundAssertionIfNeeded()
+    }
+
+    private func updateTaskProgress(id: String, value: Double) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        let progress = min(max(value, 0), 1)
+        tasks[index].progress = progress
+        let task = tasks[index]
+        CacheActivityCenter.shared.update(
+            kind: .music, id: id, title: task.displayTitle, detail: "音频缓存", progress: progress
+        )
+    }
+
+    private func beginBackgroundAssertionIfNeeded() {
+#if canImport(UIKit)
+        guard backgroundAssertion == .invalid, !running.isEmpty else { return }
+        backgroundAssertion = UIApplication.shared.beginBackgroundTask(withName: "AudioCache") { [weak self] in
+            Task { @MainActor in self?.endBackgroundAssertion() }
+        }
+#endif
+    }
+
+    private func endBackgroundAssertionIfNeeded() {
+        guard running.isEmpty else { return }
+#if canImport(UIKit)
+        endBackgroundAssertion()
+#endif
+    }
+
+#if canImport(UIKit)
+    private func endBackgroundAssertion() {
+        guard backgroundAssertion != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundAssertion)
+        backgroundAssertion = .invalid
+    }
+#endif
+
     public func remove(forKey key: String) {
+        cancelCaching(forKey: key)
         let id = Self.digest(key)
         try? FileManager.default.removeItem(at: cacheDirectory(forKey: key))
         var index = loadIndexIfNeeded()
@@ -518,6 +681,12 @@ public final class AudioTrackCache {
     public func remove(entryID: String) {
         let safe = entryID.replacingOccurrences(of: "/", with: "")
         guard !safe.isEmpty, !safe.contains("..") else { return }
+        if let task = tasks.first(where: { $0.id == safe }) {
+            cancelCaching(forKey: task.key)
+        } else {
+            tasks.removeAll { $0.id == safe }
+            CacheActivityCenter.shared.finish(kind: .music, id: safe)
+        }
         try? FileManager.default.removeItem(at: baseDirectory.appendingPathComponent(safe, isDirectory: true))
         var index = loadIndexIfNeeded()
         index.removeAll { $0.id == safe }

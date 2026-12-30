@@ -2,6 +2,28 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（书架列数记忆 + 发现页书源分组 + 后台缓存与全局缓存状态条 + 置顶动效统一 + 书源兼容与审计）
+
+- **类型**：修复 / 功能 / 体验优化
+- **改动摘要**：
+  1. 书架布局记忆：`BookshelfView` 新增 `@AppStorage("bookshelfLastGridLayout")`，切到列表后再点宫格会恢复上次选择的列数，不再退回自动列数；首次进入仍默认自动列数。
+  2. 发现页书源分组：`ExploreView` 按书源分组（`SourceCatalogIndex.Entry.groups` 首项，未分组排最后）以文件夹样式展示，新增组头（文件夹图标、组名、书源数量、展开箭头），可点击收起 / 展开，默认全部展开；组内仍保留原书源行、置顶徽章、长按菜单与删除确认定位。
+  3. 书架操作页点击区域：`BookshelfActionSheet` 的操作行与「书架布局」按钮内容撑满整行并设置 `contentShape(Rectangle())`，点击按钮右侧空白区域同样生效。
+  4. 后台缓存不中断：`VideoCacheStore` 与 `AudioTrackCache` 改为 `ObservableObject`，缓存任务由 Store 持有并发布任务进度 / 错误，播放页仅通过 Combine 订阅，退出视频或音频播放页不再取消缓存；使用后台任务申请延长执行时间，队列清空后释放。整书离线页面新增「音乐缓存任务」「视频缓存任务」分区，展示进度并支持取消；模块切换时统一取消未完成任务。
+  5. 全局缓存状态条：新增 `CacheActivityCenter` 与 `CacheStatusOverlayView`，汇总文字 / 漫画整书离线、音乐、视频、图库图片缓存任务的数量与总进度，显示在全局浮层窗口顶部（手机状态栏区域），支持多类任务并行时的平均进度与自动隐藏。
+  6. 置顶动画统一：歌单 / 播放单 / 图库文件夹（`MediaCollectionHomeView`）与文件夹条目（`MediaFolderDetailView`）的左滑置顶改为与长按置顶一致的弹簧动画，并通过行标识重置已滑开的行，修复左滑点置顶后行卡住再跳到顶部的问题。
+  7. 书源脚本兼容优化：新增 `RhinoScriptCompatibility`，在 JavaScript 规则与 `jsLib` 执行前为 Rhino 允许的数组解构箭头参数补括号（`.map([a,b] => ...)` → `.map(([a,b]) => ...)`），跳过字符串 / 正则 / 注释 / 模板字面量，覆盖 6 个发现页脚本报 `Malformed arrow function parameter list` 的书源；`jsLib` 支持 `{ "库名": "脚本地址" }` JSON 配置，对 CryptoJS 注入内嵌离线实现 `EmbeddedCryptoJS`（3.1.9-1），修复 4 个使用 `CryptoJS.AES/MD5` 的书源；`BookExploreService.parseKinds` 解析前清理 NUL / 零宽字符并修复漏写起始引号的分类标题，修复 `读万卷书`、`免费小说` 等旧 JSON5 分类无法解析的问题。
+  8. 书源整体审计（`bookSource_cleaned_202612271322.json`，537 条）：首页探测 479 条可访问、29 条网络超时、19 条 403 反爬、8 条 404（多为 API 根路径）、1 条 500、1 条非 http 地址；手机端「解析成功但无分类 / 加载失败」主因为上述 6 个 JS 探索脚本语法、4 个 CryptoJS jsLib、旧 JSON5 控制字符与缺失引号，另有 2 个书源的 `jsLib` 自身存在 `let` 与参数重名（书旗小说（知秋）、长佩文学）属源数据问题，403 站点需登录或换源。
+- **关键文件**：
+  - `App/RootTabView.swift`、`App/Features/Explore/ExploreView.swift`、`App/Features/Media/MediaCenterViews.swift`
+  - `Sources/LegadoCore/Media/CacheActivityCenter.swift`（新建）、`VideoCacheStore.swift`、`GalleryCacheService.swift`
+  - `App/Features/Media/CacheStatusOverlay.swift`（新建）、`App/Features/Modules/ModuleViews.swift`、`ModuleCoordinator.swift`
+  - `Sources/LegadoCore/Book/AudioBookModels.swift`、`App/Features/Reader/ReaderAudioView.swift`、`ReaderVideoView.swift`、`App/Features/Settings/LibraryTransferViews.swift`、`App/LegadoApp.swift`
+  - `Sources/LegadoCore/RuleEngine/RhinoScriptCompatibility.swift`（新建）、`EmbeddedCryptoJS.swift`（新建）、`JavaScriptRuleEvaluator.swift`、`Sources/LegadoCore/Explore/BookExploreService.swift`
+  - `Tests/LegadoCoreTests/MediaLibraryTests.swift`、`JavaScriptRuleEvaluatorTests.swift`、`BookExploreServiceTests.swift`、`Legado.xcodeproj/project.pbxproj`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动及新增文件无尾随空格、`git diff --check` 通过；原型算法对 537 条书源全量脚本验证：仅 6 个脚本发生改动且均由语法错误变为 Node 可解析，其余脚本保持原样；`Legado.xcodeproj/project.pbxproj` 已登记新增的 `RhinoScriptCompatibility.swift`、`EmbeddedCryptoJS.swift` 及前序 `CacheActivityCenter.swift`、`CacheStatusOverlay.swift`；本机为 Windows 无 Xcode，新增 Swift 单测与功能需以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-30（歌单返回修复 + AES-128 加密 HLS 缓存 + 文件夹置顶与滑动删除动画 + 滚动条去白杠 + 全局侧边栏）
 
 - **类型**：修复 / 功能 / 体验优化

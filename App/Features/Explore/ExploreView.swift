@@ -10,9 +10,33 @@ struct ExploreView: View {
     @State private var pendingDeletion: SourceCatalogIndex.Entry?
     @State private var rowFrames = ExploreRowFrameStore()
     @State private var scrollBar = DraggableScrollBarModel()
+    // 发现页按书源分组展示：默认全部展开，点分组标题可收起/展开。
+    @State private var collapsedExploreGroups: Set<String> = []
 
     private var exploreEntries: [SourceCatalogIndex.Entry] {
         sourceLibrary.catalogIndex.exploreEntries
+    }
+
+    private struct ExploreSourceGroup: Identifiable {
+        let id: String
+        let title: String
+        let entries: [SourceCatalogIndex.Entry]
+    }
+
+    private func groupedEntries(_ entries: [SourceCatalogIndex.Entry]) -> [ExploreSourceGroup] {
+        let ungroupedTitle = "未分组"
+        var order: [String] = []
+        var buckets: [String: [SourceCatalogIndex.Entry]] = [:]
+        for entry in entries {
+            let group = entry.groups.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let key = group.isEmpty ? ungroupedTitle : group
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(entry)
+        }
+        let titled = order.filter { $0 != ungroupedTitle }
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sorted = titled + (order.contains(ungroupedTitle) ? [ungroupedTitle] : [])
+        return sorted.map { ExploreSourceGroup(id: $0, title: $0, entries: buckets[$0] ?? []) }
     }
 
     var body: some View {
@@ -27,23 +51,18 @@ struct ExploreView: View {
                     if entries.isEmpty {
                         emptyState
                     } else {
-                        LazyVStack(spacing: 8) {
-                            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                                Button {
-                                    presentedExploreSource = sourceLibrary.source(id: entry.id)
-                                } label: {
-                                    ExploreSourceRow(entry: entry, position: index)
-                                }
-                                .buttonStyle(.plain)
-                                .background {
-                                    GeometryReader { proxy in
-                                        let frame = proxy.frame(in: .named("exploreRoot"))
-                                        Color.clear
-                                            .onAppear { rowFrames.set(frame, for: entry.id) }
-                                            .onChange(of: frame) { newFrame in rowFrames.set(newFrame, for: entry.id) }
+                        let groups = groupedEntries(entries)
+                        let positions = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($1.id, $0) })
+                        LazyVStack(spacing: 12) {
+                            ForEach(groups) { group in
+                                VStack(spacing: 8) {
+                                    exploreGroupHeader(group)
+                                    if !collapsedExploreGroups.contains(group.id) {
+                                        ForEach(group.entries) { entry in
+                                            exploreSourceButton(entry, position: positions[entry.id] ?? 0)
+                                        }
                                     }
                                 }
-                                .contextMenu { sourceMenu(for: entry) }
                             }
                         }
                     }
@@ -106,6 +125,69 @@ struct ExploreView: View {
             }
         }
         .navigationBarHidden(true)
+    }
+
+    private func exploreGroupHeader(_ group: ExploreSourceGroup) -> some View {
+        let collapsed = collapsedExploreGroups.contains(group.id)
+        return Button {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+                if collapsed { collapsedExploreGroups.remove(group.id) }
+                else { collapsedExploreGroups.insert(group.id) }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: collapsed ? "folder" : "folder.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.accent)
+                    .frame(width: 26, height: 26)
+                    .background(ReadingTheme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(group.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ReadingTheme.ink)
+                    .lineLimit(1)
+                Text("\(group.entries.count)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(ReadingTheme.groupedCanvas, in: Capsule())
+                Spacer(minLength: 8)
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ReadingTheme.ink.opacity(0.5))
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 46)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(ReadingTheme.surface)
+                    .shadow(color: .black.opacity(0.03), radius: 8, y: 4)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(group.title)分组，\(group.entries.count) 个书源")
+        .accessibilityValue(collapsed ? "已收起" : "已展开")
+        .accessibilityHint(collapsed ? "轻点展开分组" : "轻点收起分组")
+        .accessibilityIdentifier("explore.group.\(group.id)")
+    }
+
+    private func exploreSourceButton(_ entry: SourceCatalogIndex.Entry, position: Int) -> some View {
+        Button {
+            presentedExploreSource = sourceLibrary.source(id: entry.id)
+        } label: {
+            ExploreSourceRow(entry: entry, position: position)
+        }
+        .buttonStyle(.plain)
+        .background {
+            GeometryReader { proxy in
+                let frame = proxy.frame(in: .named("exploreRoot"))
+                Color.clear
+                    .onAppear { rowFrames.set(frame, for: entry.id) }
+                    .onChange(of: frame) { newFrame in rowFrames.set(newFrame, for: entry.id) }
+            }
+        }
+        .contextMenu { sourceMenu(for: entry) }
     }
 
     @ViewBuilder

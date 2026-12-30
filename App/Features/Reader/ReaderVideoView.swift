@@ -1,5 +1,6 @@
 import AVFoundation
 @preconcurrency import AVKit
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -64,7 +65,7 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
 
     private var loadTask: Task<Void, Never>?
     private var qualityTask: Task<Void, Never>?
-    private var cacheTask: Task<Void, Never>?
+    private var cacheObservers: Set<AnyCancellable> = []
     private var currentStream: ResolvedVideoStream?
     private var timeObserver: Any?
     private var itemStatusObservation: NSKeyValueObservation?
@@ -183,6 +184,7 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
         active = true
         configureAudioSession()
         installObservers()
+        observeCacheStore()
         load()
     }
 
@@ -205,8 +207,8 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
         loadTask = nil
         qualityTask?.cancel()
         qualityTask = nil
-        cacheTask?.cancel()
-        cacheTask = nil
+        // 只取消页面订阅，已完成的后台视频缓存任务继续在 VideoCacheStore 中运行。
+        cacheObservers.removeAll()
         currentStream = nil
         qualityOptions = [.auto]
         selectedQualityID = VideoQualityOption.auto.id
@@ -243,49 +245,55 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
 
     // MARK: - 离线缓存与播放单
 
-    /// 把当前集缓存到本地：直链视频保存为文件，HLS 下载分片并改写清单，可在「整书离线」导出。
+    /// 把当前集交给缓存仓库后台缓存：退出播放页后仍继续，进度会显示在顶部状态条和「整书离线」页。
     func cacheCurrent() {
         guard let stream = currentStream, let chapter = reader.currentChapter,
               stream.url.scheme?.lowercased() == "http" || stream.url.scheme?.lowercased() == "https" else { return }
-        if case .downloading = cacheState { return }
-        if case .cached = cacheState { return }
         let book = reader.book
-        cacheTask?.cancel()
-        cacheState = .downloading(0)
-        cacheTask = Task { [weak self] in
-            do {
-                _ = try await VideoCacheStore.shared.cache(stream: stream, book: book, chapter: chapter) { [weak self] progress in
-                    guard let self, self.reader.book.bookUrl == book.bookUrl else { return }
-                    self.cacheState = .downloading(min(max(progress, 0), 1))
-                }
-                guard !Task.isCancelled, let self else { return }
-                if let current = self.reader.currentChapter, current.url == chapter.url {
-                    self.cacheState = .cached
-                }
-            } catch {
-                guard let self else { return }
-                if error is CancellationError {
-                    self.cacheState = .none
-                } else {
-                    self.cacheState = .failed(error.localizedDescription)
-                }
-            }
+        do {
+            try VideoCacheStore.shared.enqueue(stream: stream, book: book, chapter: chapter)
+            refreshCacheState()
+        } catch {
+            cacheState = .failed(error.localizedDescription)
         }
     }
 
     func cancelCache() {
-        guard case .downloading = cacheState else { return }
-        cacheTask?.cancel()
-        cacheTask = nil
-        cacheState = .none
+        guard let chapter = reader.currentChapter else { return }
+        VideoCacheStore.shared.cancel(bookURL: reader.book.bookUrl, chapterURL: chapter.url)
+        refreshCacheState()
     }
 
     func removeCachedCurrent() {
         guard let chapter = reader.currentChapter else { return }
-        cacheTask?.cancel()
-        cacheTask = nil
         VideoCacheStore.shared.remove(bookURL: reader.book.bookUrl, chapterURL: chapter.url)
-        cacheState = .none
+        VideoCacheStore.shared.clearTaskError(bookURL: reader.book.bookUrl, chapterURL: chapter.url)
+        refreshCacheState()
+    }
+
+    private func observeCacheStore() {
+        cacheObservers.removeAll()
+        let store = VideoCacheStore.shared
+        store.$tasks
+            .sink { [weak self] _ in self?.refreshCacheState() }
+            .store(in: &cacheObservers)
+        store.$records
+            .sink { [weak self] _ in self?.refreshCacheState() }
+            .store(in: &cacheObservers)
+    }
+
+    private func refreshCacheState() {
+        guard active, let chapter = reader.currentChapter, !chapter.isVolume else { return }
+        let bookURL = reader.book.bookUrl
+        if let task = VideoCacheStore.shared.task(bookURL: bookURL, chapterURL: chapter.url) {
+            cacheState = .downloading(task.progress)
+        } else if VideoCacheStore.shared.record(bookURL: bookURL, chapterURL: chapter.url) != nil {
+            cacheState = .cached
+        } else if let message = VideoCacheStore.shared.taskError(bookURL: bookURL, chapterURL: chapter.url) {
+            cacheState = .failed(message)
+        } else {
+            cacheState = .none
+        }
     }
 
     /// 把当前集加入视频播放单，之后在播放单里点一下即可直接播放。
@@ -518,7 +526,7 @@ final class ReaderVideoSession: NSObject, ObservableObject, Identifiable, @preco
         chapterTitle = chapter.title
         isLoading = true
         let source = reader.imageSource
-        cacheState = VideoCacheStore.shared.record(bookURL: reader.book.bookUrl, chapterURL: chapter.url) != nil ? .cached : .none
+        refreshCacheState()
         loadTask = Task { [weak self, reader] in
             do {
                 // 本地导入的视频直接使用文件 URL 播放，不走书源规则解析。

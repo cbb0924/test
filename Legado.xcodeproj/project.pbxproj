@@ -115,6 +115,8 @@
 		AD1100000000000000000003 /* AudioBookModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1200000000000000000003 /* AudioBookModels.swift */; };
 		C10000000000000000000013 /* BookRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000013 /* BookRepository.swift */; };
 		C10000000000000000000014 /* JavaScriptRuleEvaluator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000014 /* JavaScriptRuleEvaluator.swift */; };
+		C1000000000000000000002F /* RhinoScriptCompatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000002F /* RhinoScriptCompatibility.swift */; };
+		C10000000000000000000030 /* EmbeddedCryptoJS.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000030 /* EmbeddedCryptoJS.swift */; };
 		C10000000000000000000015 /* ExploreKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000015 /* ExploreKind.swift */; };
 		C10000000000000000000016 /* BookExploreService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000016 /* BookExploreService.swift */; };
 		DBC4F40E032A4B65BF72D79D /* PixivDiscoveryWebsite.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8965C4AB18CA40D1991F136B /* PixivDiscoveryWebsite.swift */; };
@@ -201,6 +203,8 @@
 		E1C000000000000000000003 /* GalleryCacheService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000003; };
 		E1C000000000000000000004 /* MediaCenterViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B000000000000000000001; };
 		E1C000000000000000000005 /* MediaQueuePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B000000000000000000002; };
+		E1C000000000000000000006 /* CacheActivityCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A000000000000000000004; };
+		E1C000000000000000000007 /* CacheStatusOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B000000000000000000003; };
 		C01800000000000000000002 /* ReaderComicView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01700000000000000000002; };
 		D81000000000000000000001 /* ReaderPresentationStages.swift in Sources */ = {isa = PBXBuildFile; fileRef = D82000000000000000000001 /* ReaderPresentationStages.swift */; };
 		D81000000000000000000002 /* WebViewChallengePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D82000000000000000000002 /* WebViewChallengePolicy.swift */; };
@@ -333,6 +337,8 @@
 		AD1200000000000000000003 /* AudioBookModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBookModels.swift; sourceTree = "<group>"; };
 		C20000000000000000000013 /* BookRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookRepository.swift; sourceTree = "<group>"; };
 		C20000000000000000000014 /* JavaScriptRuleEvaluator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JavaScriptRuleEvaluator.swift; sourceTree = "<group>"; };
+		C2000000000000000000002F /* RhinoScriptCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RhinoScriptCompatibility.swift; sourceTree = "<group>"; };
+		C20000000000000000000030 /* EmbeddedCryptoJS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmbeddedCryptoJS.swift; sourceTree = "<group>"; };
 		C20000000000000000000015 /* ExploreKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreKind.swift; sourceTree = "<group>"; };
 		C20000000000000000000016 /* BookExploreService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookExploreService.swift; sourceTree = "<group>"; };
 		8965C4AB18CA40D1991F136B /* PixivDiscoveryWebsite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixivDiscoveryWebsite.swift; sourceTree = "<group>"; };
@@ -414,8 +420,10 @@
 		E1A000000000000000000001 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
 		E1A000000000000000000002 /* VideoCacheStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCacheStore.swift; sourceTree = "<group>"; };
 		E1A000000000000000000003 /* GalleryCacheService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryCacheService.swift; sourceTree = "<group>"; };
+		E1A000000000000000000004 /* CacheActivityCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheActivityCenter.swift; sourceTree = "<group>"; };
 		E1B000000000000000000001 /* MediaCenterViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCenterViews.swift; sourceTree = "<group>"; };
 		E1B000000000000000000002 /* MediaQueuePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaQueuePlayer.swift; sourceTree = "<group>"; };
+		E1B000000000000000000003 /* CacheStatusOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CacheStatusOverlay.swift; sourceTree = "<group>"; };
 		C01700000000000000000002 /* ReaderComicView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Features/Reader/ReaderComicView.swift; sourceTree = SOURCE_ROOT; };
 		D82000000000000000000001 /* ReaderPresentationStages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPresentationStages.swift; sourceTree = "<group>"; };
 		D82000000000000000000002 /* WebViewChallengePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewChallengePolicy.swift; sourceTree = "<group>"; };
@@ -636,6 +644,7 @@
 			children = (
 				E1B000000000000000000001 /* MediaCenterViews.swift */,
 				E1B000000000000000000002 /* MediaQueuePlayer.swift */,
+				E1B000000000000000000003 /* CacheStatusOverlay.swift */,
 			);
 			path = Features/Media;
 			sourceTree = "<group>";
@@ -669,6 +678,7 @@
 				E1A000000000000000000001 /* MediaLibrary.swift */,
 				E1A000000000000000000002 /* VideoCacheStore.swift */,
 				E1A000000000000000000003 /* GalleryCacheService.swift */,
+				E1A000000000000000000004 /* CacheActivityCenter.swift */,
 			);
 			path = Media;
 			sourceTree = "<group>";
@@ -730,6 +740,8 @@
 				C2000000000000000000000D /* RuleEngine.swift */,
 				C20000000000000000000011 /* HTMLRuleEvaluator.swift */,
 				C20000000000000000000014 /* JavaScriptRuleEvaluator.swift */,
+				C2000000000000000000002F /* RhinoScriptCompatibility.swift */,
+				C20000000000000000000030 /* EmbeddedCryptoJS.swift */,
 			);
 			path = RuleEngine;
 			sourceTree = "<group>";
@@ -1131,6 +1143,8 @@
 				E1C000000000000000000003 /* GalleryCacheService.swift in Sources */,
 				E1C000000000000000000004 /* MediaCenterViews.swift in Sources */,
 				E1C000000000000000000005 /* MediaQueuePlayer.swift in Sources */,
+				E1C000000000000000000006 /* CacheActivityCenter.swift in Sources */,
+				E1C000000000000000000007 /* CacheStatusOverlay.swift in Sources */,
 				B10000000000000000000029 /* ReaderScrollView.swift in Sources */,
 				A10000000000000000000024 /* ReaderSupport.swift in Sources */,
 				C7B100000000000000000001 /* ReaderVolumeInput.swift in Sources */,
@@ -1208,6 +1222,8 @@
 				AD1100000000000000000003 /* AudioBookModels.swift in Sources */,
 				C10000000000000000000013 /* BookRepository.swift in Sources */,
 				C10000000000000000000014 /* JavaScriptRuleEvaluator.swift in Sources */,
+				C1000000000000000000002F /* RhinoScriptCompatibility.swift in Sources */,
+				C10000000000000000000030 /* EmbeddedCryptoJS.swift in Sources */,
 				C10000000000000000000015 /* ExploreKind.swift in Sources */,
 				C10000000000000000000016 /* BookExploreService.swift in Sources */,
 				DBC4F40E032A4B65BF72D79D /* PixivDiscoveryWebsite.swift in Sources */,

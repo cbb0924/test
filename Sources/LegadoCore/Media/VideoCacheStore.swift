@@ -3,6 +3,9 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 import Network
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public enum VideoCacheError: Error, LocalizedError, Sendable {
     case emptyStream
@@ -25,6 +28,37 @@ public enum VideoCacheError: Error, LocalizedError, Sendable {
         case .missingCachedFile: "缓存文件不存在，可能已被系统清理。"
         case .writeFailed: "无法写入视频缓存文件。"
         }
+    }
+}
+
+/// 正在后台执行的视频缓存任务；退出视频页不会取消，可在「整书离线」查看或取消。
+public struct VideoCacheTask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let bookURL: String
+    public let bookName: String
+    public let chapterURL: String
+    public let chapterTitle: String
+    public var progress: Double
+    public let startedAt: TimeInterval
+
+    public var displayTitle: String {
+        if chapterTitle.isEmpty { return bookName }
+        return chapterTitle
+    }
+
+    public var displaySubtitle: String {
+        bookName.isEmpty ? chapterTitle : bookName
+    }
+
+    public init(id: String, bookURL: String, bookName: String, chapterURL: String, chapterTitle: String,
+                progress: Double = 0, startedAt: TimeInterval = 0) {
+        self.id = id
+        self.bookURL = bookURL
+        self.bookName = bookName
+        self.chapterURL = chapterURL
+        self.chapterTitle = chapterTitle
+        self.progress = progress
+        self.startedAt = startedAt
     }
 }
 
@@ -58,11 +92,22 @@ public final class VideoCacheStore: ObservableObject {
     public static let shared = VideoCacheStore()
 
     @Published public private(set) var records: [VideoCacheRecord] = []
+    @Published public private(set) var tasks: [VideoCacheTask] = []
 
     public let baseDirectory: URL
     private var loaded = false
     private var server: LocalHTTPServer?
     private var serverPort: UInt16?
+    private var runningJobs: [String: RunningJob] = [:]
+    private var taskErrors: [String: String] = [:]
+#if canImport(UIKit)
+    private var backgroundAssertion: UIBackgroundTaskIdentifier = .invalid
+#endif
+
+    private struct RunningJob {
+        let worker: Task<TransferResult, Error>
+        let monitor: Task<Void, Never>
+    }
 
     private struct IndexFile: Codable {
         var records: [VideoCacheRecord] = []
@@ -101,6 +146,116 @@ public final class VideoCacheStore: ObservableObject {
         records.reduce(0) { $0 + $1.byteCount }
     }
 
+    public func task(bookURL: String, chapterURL: String) -> VideoCacheTask? {
+        let id = Self.recordID(bookURL: bookURL, chapterURL: chapterURL)
+        return tasks.first { $0.id == id }
+    }
+
+    public func taskError(bookURL: String, chapterURL: String) -> String? {
+        taskErrors[Self.recordID(bookURL: bookURL, chapterURL: chapterURL)]
+    }
+
+    public func clearTaskError(bookURL: String, chapterURL: String) {
+        taskErrors.removeValue(forKey: Self.recordID(bookURL: bookURL, chapterURL: chapterURL))
+    }
+
+    /// 在后台开始缓存视频；任务由缓存仓库持有，离开视频播放页不会中断，进度同步到状态条与「整书离线」页。
+    @discardableResult
+    public func enqueue(stream: ResolvedVideoStream, book: Book, chapter: BookChapter) throws -> VideoCacheTask? {
+        loadIfNeeded()
+        guard stream.url.scheme?.lowercased() == "http" || stream.url.scheme?.lowercased() == "https" else {
+            throw VideoCacheError.emptyStream
+        }
+        let id = Self.recordID(bookURL: book.bookUrl, chapterURL: chapter.url)
+        if records.contains(where: { $0.id == id }) { return nil }
+        if let existing = tasks.first(where: { $0.id == id }) { return existing }
+        taskErrors.removeValue(forKey: id)
+        let descriptor = VideoCacheTask(
+            id: id, bookURL: book.bookUrl, bookName: book.name,
+            chapterURL: chapter.url, chapterTitle: chapter.title,
+            progress: 0, startedAt: Date().timeIntervalSince1970
+        )
+        tasks.insert(descriptor, at: 0)
+        CacheActivityCenter.shared.update(
+            kind: .video, id: id, title: descriptor.displayTitle,
+            detail: "视频缓存", progress: 0
+        )
+        let base = baseDirectory
+        let relay: @Sendable (Double) -> Void = { [weak self] value in
+            Task { @MainActor in self?.updateTaskProgress(id: id, value: value) }
+        }
+        let worker = Task.detached(priority: .utility) {
+            try await Self.transfer(stream: stream, id: id, baseDirectory: base, onProgress: relay)
+        }
+        let monitor = Task { @MainActor [weak self] in
+            do {
+                let result = try await worker.value
+                try Task.checkCancellation()
+                guard let self, self.runningJobs[id] != nil else { return }
+                let record = VideoCacheRecord(
+                    id: id, bookURL: book.bookUrl, bookName: book.name, origin: book.origin,
+                    chapterURL: chapter.url, chapterTitle: chapter.title,
+                    relativePath: result.relativePath, isHLS: result.isHLS,
+                    byteCount: result.byteCount, fileCount: result.fileCount,
+                    createdAt: Date().timeIntervalSince1970
+                )
+                self.runningJobs[id] = nil
+                self.tasks.removeAll { $0.id == id }
+                self.records.removeAll { $0.id == id }
+                self.records.insert(record, at: 0)
+                try? self.persist()
+                CacheActivityCenter.shared.finish(kind: .video, id: id)
+                self.endBackgroundAssertionIfNeeded()
+            } catch {
+                guard let self else { return }
+                let cancelled = Task.isCancelled || error is CancellationError
+                if self.runningJobs[id] != nil {
+                    self.runningJobs[id] = nil
+                    if !cancelled { self.taskErrors[id] = error.localizedDescription }
+                } else if !cancelled {
+                    self.taskErrors[id] = error.localizedDescription
+                }
+                self.tasks.removeAll { $0.id == id }
+                CacheActivityCenter.shared.finish(kind: .video, id: id)
+                self.endBackgroundAssertionIfNeeded()
+            }
+        }
+        runningJobs[id] = RunningJob(worker: worker, monitor: monitor)
+        beginBackgroundAssertionIfNeeded()
+        return descriptor
+    }
+
+    public func cancel(id: String) {
+        if let job = runningJobs.removeValue(forKey: id) {
+            job.worker.cancel()
+            job.monitor.cancel()
+        }
+        tasks.removeAll { $0.id == id }
+        taskErrors.removeValue(forKey: id)
+        CacheActivityCenter.shared.finish(kind: .video, id: id)
+        endBackgroundAssertionIfNeeded()
+    }
+
+    public func cancel(bookURL: String, chapterURL: String) {
+        cancel(id: Self.recordID(bookURL: bookURL, chapterURL: chapterURL))
+    }
+
+    /// 切换模块时停止全部后台视频缓存任务。
+    public func cancelAll() {
+        for id in Array(runningJobs.keys) { cancel(id: id) }
+    }
+
+    private func updateTaskProgress(id: String, value: Double) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        let progress = min(max(value, 0), 1)
+        tasks[index].progress = progress
+        let task = tasks[index]
+        CacheActivityCenter.shared.update(
+            kind: .video, id: id, title: task.displayTitle,
+            detail: "视频缓存", progress: progress
+        )
+    }
+
     public func cache(
         stream: ResolvedVideoStream,
         book: Book,
@@ -136,6 +291,7 @@ public final class VideoCacheStore: ObservableObject {
 
     public func remove(id: String) {
         loadIfNeeded()
+        cancel(id: id)
         records.removeAll { $0.id == id }
         try? FileManager.default.removeItem(at: baseDirectory.appendingPathComponent(id))
         try? persist()
@@ -185,6 +341,30 @@ public final class VideoCacheStore: ObservableObject {
         try FileManager.default.copyItem(at: source, to: destination)
         return destination
     }
+
+    private func beginBackgroundAssertionIfNeeded() {
+#if canImport(UIKit)
+        guard backgroundAssertion == .invalid, !runningJobs.isEmpty else { return }
+        backgroundAssertion = UIApplication.shared.beginBackgroundTask(withName: "VideoCache") { [weak self] in
+            Task { @MainActor in self?.endBackgroundAssertion() }
+        }
+#endif
+    }
+
+    private func endBackgroundAssertionIfNeeded() {
+        guard runningJobs.isEmpty else { return }
+#if canImport(UIKit)
+        endBackgroundAssertion()
+#endif
+    }
+
+#if canImport(UIKit)
+    private func endBackgroundAssertion() {
+        guard backgroundAssertion != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundAssertion)
+        backgroundAssertion = .invalid
+    }
+#endif
 
     public func stopServer() async {
         let current = server

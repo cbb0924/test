@@ -330,7 +330,7 @@ struct MediaCollectionHomeView: View {
                     .contextMenu {
                         Button(folder.isPinned ? "取消置顶" : "置顶",
                                systemImage: folder.isPinned ? "pin.slash" : "pin") {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { togglePin(folder) }
+                            togglePinAnimated(folder)
                         }
                         Button("重命名", systemImage: "pencil") {
                             renameName = folder.name
@@ -350,7 +350,8 @@ struct MediaCollectionHomeView: View {
                         }
                         .tint(.blue)
                         Button(folder.isPinned ? "取消置顶" : "置顶") {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { togglePin(folder) }
+                            // 左滑操作后先关闭当前行再改变排序，避免行停留在滑动偏移状态并生硬跳到顶部。
+                            togglePinAnimated(folder, resetSwipe: true)
                         }
                         .tint(.orange)
                     }
@@ -442,6 +443,14 @@ struct MediaCollectionHomeView: View {
     private func togglePin(_ folder: MediaFolder) {
         do { try store.togglePinFolder(id: folder.id) }
         catch { message = error.localizedDescription }
+    }
+
+    /// 置顶/取消置顶统一使用弹簧动画；左滑触发时同步重置行标识以收起滑动操作，动画与长按置顶一致。
+    private func togglePinAnimated(_ folder: MediaFolder, resetSwipe: Bool = false) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            togglePin(folder)
+            if resetSwipe { swipeReset[folder.id, default: 0] += 1 }
+        }
     }
 
     private func deleteFolder(_ folder: MediaFolder) {
@@ -678,7 +687,9 @@ struct MediaFolderDetailView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(item.isPinned ? "取消置顶" : "置顶", systemImage: item.isPinned ? "pin.slash" : "pin") {
-                try? store.togglePinItem(id: item.id)
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    try? store.togglePinItem(id: item.id)
+                }
             }
             Button("上移", systemImage: "arrow.up") { try? store.moveItem(id: item.id, direction: -1) }
             Button("下移", systemImage: "arrow.down") { try? store.moveItem(id: item.id, direction: 1) }
@@ -688,8 +699,13 @@ struct MediaFolderDetailView: View {
             Button("移除", systemImage: "trash", role: .destructive) { removingItem = item }
         }
         .swipeActions(edge: .leading) {
-            Button(item.isPinned ? "取消置顶" : "置顶") { try? store.togglePinItem(id: item.id) }
-                .tint(.orange)
+            Button(item.isPinned ? "取消置顶" : "置顶") {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    try? store.togglePinItem(id: item.id)
+                    itemSwipeReset[item.id, default: 0] += 1
+                }
+            }
+            .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("移除") { removingItem = item }

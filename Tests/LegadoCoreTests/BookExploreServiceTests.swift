@@ -176,6 +176,24 @@ struct BookExploreServiceTests {
         #expect(report.diagnostics.isEmpty)
     }
 
+    @Test func toleratesLegacyExploreScriptAndMalformedJSON() async {
+        var source = BookSource(bookSourceUrl: "https://example.test", bookSourceName: "兼容分类")
+        let service = BookExploreService()
+        defer { service.saveExploreInfoMap([:], for: source) }
+
+        source.exploreUrl = "@js:JSON.stringify([['科幻'], ['文学']].map([title] => ({title: title, url: '/' + title})))"
+        let scripted = await service.kinds(for: source)
+        #expect(scripted.diagnostics.isEmpty)
+        #expect(scripted.kinds.map(\.title) == ["科幻", "文学"])
+        #expect(scripted.kinds.map(\.url) == ["/科幻", "/文学"])
+
+        source.exploreUrl = "[{\"title\":\"\u{0000}\u{200D}武侠\",\"url\":\"/w\"},{\"title\": 重生\",\"url\":\"/c\"}]"
+        let malformed = await service.kinds(for: source)
+        #expect(malformed.diagnostics.isEmpty)
+        #expect(malformed.kinds.map(\.title) == ["武侠", "重生"])
+        #expect(malformed.kinds.map(\.url) == ["/w", "/c"])
+    }
+
     @Test func loadsPaginatedJSONExploreBooksAndFallsBackToSearchRules() async throws {
         let transport = ExploreMockTransport(pages: [
             "https://example.test/hot?page=2": #"{"data":[{"id":2,"name":"第二页新书","author":"作者乙","cover":"/2.jpg"}]}"#

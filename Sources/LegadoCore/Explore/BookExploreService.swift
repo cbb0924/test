@@ -294,22 +294,27 @@ public struct BookExploreService: Sendable {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         if trimmed.hasPrefix("[") {
+            let sanitized = Self.sanitizeExploreJSON(trimmed)
             do {
-                return try JSONDecoder().decode([ExploreKind].self, from: Data(trimmed.utf8))
+                return try JSONDecoder().decode([ExploreKind].self, from: Data(sanitized.utf8))
             } catch let strictError {
-                do {
-                    let object = try JSONSerialization.jsonObject(
-                        with: Data(trimmed.utf8),
-                        options: [.fragmentsAllowed, .json5Allowed]
-                    )
-                    let normalized = try JSONEncoder().encode(JSONValue.bridge(object))
-                    return try JSONDecoder().decode([ExploreKind].self, from: normalized)
-                } catch {
-                    throw RuleEngineError.malformedRule(
-                        rule: value,
-                        detail: "发现分类 JSON 无效：\(strictError.localizedDescription)"
-                    )
+                var lastError: Error = strictError
+                for candidate in [sanitized, Self.repairExploreJSON(sanitized)] {
+                    do {
+                        let object = try JSONSerialization.jsonObject(
+                            with: Data(candidate.utf8),
+                            options: [.fragmentsAllowed, .json5Allowed]
+                        )
+                        let normalized = try JSONEncoder().encode(JSONValue.bridge(object))
+                        return try JSONDecoder().decode([ExploreKind].self, from: normalized)
+                    } catch {
+                        lastError = error
+                    }
                 }
+                throw RuleEngineError.malformedRule(
+                    rule: value,
+                    detail: "发现分类 JSON 无效：\(lastError.localizedDescription)"
+                )
             }
         }
         return trimmed
@@ -324,6 +329,49 @@ public struct BookExploreService: Sendable {
                 let url = range.map { String(line[$0.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) }
                 return ExploreKind(title: title, url: url?.isEmpty == true ? nil : url)
             }
+    }
+
+    /// 部分旧书源在分类标题里混入 NUL、零宽连接符等控制字符；
+    /// NSJSONSerialization 会整段拒绝，这里按 JSON 文本清理后再解析。
+    private static func sanitizeExploreJSON(_ value: String) -> String {
+        var result = ""
+        for character in value {
+            let scalars = character.unicodeScalars
+            guard scalars.count == 1, let scalar = scalars.first else {
+                result.append(character)
+                continue
+            }
+            switch scalar.value {
+            case 0x09, 0x0A, 0x0D:
+                result.append(character)
+            case 0x00...0x1F, 0x200B...0x200D, 0xFEFF:
+                continue
+            default:
+                result.append(character)
+            }
+        }
+        return result
+    }
+
+    private static let exploreJSONRepairRegex = try? NSRegularExpression(
+        pattern: "\"(title|url|name)\"\\s*:\\s*([^\"\\s,\\[\\]{}][^\"\\r\\n]*?)\""
+    )
+
+    /// 修复旧书源分类 JSON 中漏写起始引号的值，例如 `"title": 重生"`。
+    private static func repairExploreJSON(_ value: String) -> String {
+        guard let regex = exploreJSONRepairRegex else { return value }
+        let source = value as NSString
+        let matches = regex.matches(in: value, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else { return value }
+        let repaired = NSMutableString(string: value)
+        for match in matches.reversed() {
+            guard match.numberOfRanges >= 3 else { continue }
+            let key = source.substring(with: match.range(at: 1))
+            let raw = source.substring(with: match.range(at: 2))
+                .trimmingCharacters(in: .whitespaces)
+            repaired.replaceCharacters(in: match.range, with: "\"\(key)\":\"\(raw)\"")
+        }
+        return repaired as String
     }
 
     private func resolvedRules(_ source: BookSource) -> BookListRule? {

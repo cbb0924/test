@@ -169,4 +169,20 @@ struct MediaLibraryTests {
         #expect(store.records.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
+
+    @Test @MainActor func cacheActivityCenterAggregatesProgressAndCounts() {
+        let center = CacheActivityCenter()
+        center.update(kind: .video, id: "episode-1", title: "第一集", detail: "视频缓存", progress: 0.25)
+        center.update(kind: .music, id: "track-1", title: "主题曲", detail: "音频缓存", progress: 0.75)
+        #expect(center.activeCount == 2)
+        #expect(abs(center.overallProgress - 0.5) < 0.0001)
+        #expect(center.summary == "缓存 2 项 · 50%")
+        center.update(kind: .video, id: "episode-1", title: "第一集", detail: "视频缓存", progress: 1.2)
+        #expect(center.items.first(where: { $0.id == "video|episode-1" })?.progress == 1)
+        center.finish(kind: .video, id: "episode-1")
+        #expect(center.activeCount == 1)
+        center.clear(.music)
+        #expect(center.items.isEmpty)
+        #expect(center.summary.isEmpty)
+    }
 }

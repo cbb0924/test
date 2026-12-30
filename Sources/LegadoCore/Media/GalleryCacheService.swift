@@ -48,12 +48,18 @@ public final class GalleryCacheService {
         guard !list.isEmpty else {
             return Result(folderID: folder.id, folderName: folder.name, imageCount: 0, failedCount: 0)
         }
+        let activityID = book.bookUrl.isEmpty ? folder.id : book.bookUrl
+        CacheActivityCenter.shared.update(kind: .image, id: activityID, title: targetName, detail: "图片缓存", progress: 0)
+        defer { CacheActivityCenter.shared.finish(kind: .image, id: activityID) }
         var saved = 0
         var failed = 0
         var imageIndex = 0
         for (offset, chapter) in list.enumerated() {
             try Task.checkCancellation()
-            onProgress(Double(offset) / Double(list.count), saved)
+            let chapterFraction = Double(offset) / Double(list.count)
+            onProgress(chapterFraction, saved)
+            CacheActivityCenter.shared.update(kind: .image, id: activityID, title: targetName,
+                                              detail: "\(saved) 张", progress: chapterFraction)
             let report = await coordinator.load(book: book, chapter: chapter, source: source,
                                                 nextChapterURL: nil, forceRefresh: false).report
             try Task.checkCancellation()
@@ -77,7 +83,10 @@ public final class GalleryCacheService {
                     failed += 1
                 }
             }
-            onProgress(Double(offset + 1) / Double(list.count), saved)
+            let finishedFraction = Double(offset + 1) / Double(list.count)
+            onProgress(finishedFraction, saved)
+            CacheActivityCenter.shared.update(kind: .image, id: activityID, title: targetName,
+                                              detail: "\(saved) 张", progress: finishedFraction)
         }
         return Result(folderID: folder.id, folderName: folder.name, imageCount: saved, failedCount: failed)
     }

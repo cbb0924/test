@@ -735,17 +735,20 @@ private struct SidebarOverlayRootView: View {
     }
 
     var body: some View {
-        Group {
-            if let library = AppSidebarEnvironment.shared.library,
-               let sourceLibrary = AppSidebarEnvironment.shared.sourceLibrary,
-               let replaceRules = AppSidebarEnvironment.shared.replaceRules {
-                AppSidebarHost()
-                    .environmentObject(library)
-                    .environmentObject(sourceLibrary)
-                    .environmentObject(replaceRules)
-            } else {
-                Color.clear
+        ZStack(alignment: .top) {
+            Group {
+                if let library = AppSidebarEnvironment.shared.library,
+                   let sourceLibrary = AppSidebarEnvironment.shared.sourceLibrary,
+                   let replaceRules = AppSidebarEnvironment.shared.replaceRules {
+                    AppSidebarHost()
+                        .environmentObject(library)
+                        .environmentObject(sourceLibrary)
+                        .environmentObject(replaceRules)
+                } else {
+                    Color.clear
+                }
             }
+            CacheStatusOverlayView()
         }
         .preferredColorScheme(preferredScheme)
     }

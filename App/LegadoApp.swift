@@ -68,6 +68,7 @@ struct LegadoApp: App {
                         } catch {
                             sourceLibrary.notice = .init(kind: .error, title: "书库恢复失败", detail: error.localizedDescription)
                         }
+                        CacheActivityCenter.shared.startObservingOfflineEditions()
                     }
                     async let loadRules: Void = replaceRuleLibrary.load()
                     async let loadActivity: Void = readingActivity.load()

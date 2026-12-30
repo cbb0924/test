@@ -460,6 +460,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 exceptionMessage = exception?.toString() ?? exceptionMessage ?? "未知 JavaScript 异常"
             }
             context.setObject(0, forKeyedSubscript: "gInt" as NSString)
+            let preparedScript = RhinoScriptCompatibility.normalize(script)
             var formatted = chapters
             var diagnostics: [RuleDiagnostic] = []
             for index in formatted.indices {
@@ -468,7 +469,7 @@ public struct JavaScriptRuleEvaluator: Sendable {
                     context.exception = nil
                     installChapter(in: context, chapter: formatted[index])
                     context.setObject(index + 1, forKeyedSubscript: "index" as NSString)
-                    let value = context.evaluateScript(script)
+                    let value = context.evaluateScript(preparedScript)
                     // Rhino unwraps null/undefined to null: keep the old title.
                     let title = value.flatMap { $0.isNull || $0.isUndefined ? nil : $0.toString() }
                     if let exceptionMessage {
@@ -617,14 +618,21 @@ public struct JavaScriptRuleEvaluator: Sendable {
                 throw RuleEngineError.resourceLimit(rule: library, detail: "书源 jsLib 超过长度上限")
             }
             try rejectUnboundedExecution(library)
-            context.evaluateScript(library)
-            if let exceptionMessage {
-                throw RuleEngineError.malformedRule(rule: library, detail: "书源 jsLib 执行失败：\(exceptionMessage)")
+            // 兼容 Rhino 解构箭头参数，并把 JSON 形式的在线脚本库展开为可执行脚本。
+            let preparedLibrary = RhinoScriptCompatibility.prepareLibrary(library)
+            guard preparedLibrary.utf8.count <= maximumLibraryLength else {
+                throw RuleEngineError.resourceLimit(rule: library, detail: "书源 jsLib 展开后超过长度上限")
+            }
+            if !preparedLibrary.isEmpty {
+                context.evaluateScript(preparedLibrary)
+                if let exceptionMessage {
+                    throw RuleEngineError.malformedRule(rule: library, detail: "书源 jsLib 执行失败：\(exceptionMessage)")
+                }
             }
             context.exception = nil
         }
 
-        let evaluated = context.evaluateScript(script)
+        let evaluated = context.evaluateScript(RhinoScriptCompatibility.normalize(script))
         if let exceptionMessage {
             throw RuleEngineError.malformedRule(rule: script, detail: "JavaScript 执行失败：\(exceptionMessage)")
         }

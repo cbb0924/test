@@ -364,6 +364,35 @@ struct JavaScriptRuleEvaluatorTests {
 
         #expect(value.value.stringValue == "lib:ok")
     }
+
+    @Test func normalizesLegacyDestructuredArrowParameters() throws {
+        let value = try JavaScriptRuleEvaluator().evaluate(
+            script: "[[1, 2], [3, 4]].map([a, b] => a + b).join(',')",
+            result: .null,
+            executionContext: .init()
+        )
+
+        #expect(value.value.stringValue == "3,7")
+    }
+
+    @Test func loadsJsonCryptoLibraryAndNormalizesLegacyArrowParameters() throws {
+        var source = BookSource(bookSourceUrl: "https://crypto-lib.example.test", bookSourceName: "加密脚本源")
+        source.jsLib = #"{"crypto":"https://cdn.bootcss.com/crypto-js/3.1.9-1/crypto-js.min.js"}"#
+
+        let value = try JavaScriptRuleEvaluator().evaluate(
+            script: """
+                var key = CryptoJS.enc.Utf8.parse('1234567890123456');
+                var decrypted = CryptoJS.AES.decrypt('K9iLkSV7zp4kL3PjgLHrFg==', key, {
+                  iv: key, mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7
+                }).toString(CryptoJS.enc.Utf8);
+                [[1, 2], [3, 4]].map([a, b] => a + b).join(',') + ':' + CryptoJS.MD5('abc').toString() + ':' + decrypted;
+                """,
+            result: .null,
+            executionContext: .init(source: source)
+        )
+
+        #expect(value.value.stringValue == "3,7:900150983cd24fb0d6963f7d28e17f72:你好世界")
+    }
     @Test func sharedLibraryHasAnIndependentByteLimit() throws {
         var source = BookSource(bookSourceUrl: "https://library.example.test", bookSourceName: "Large shared library")
         source.jsLib = "/*" + String(repeating: "测", count: 25_000) + "*/ function value() { return 'ok'; }"

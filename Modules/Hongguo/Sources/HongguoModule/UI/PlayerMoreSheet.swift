@@ -299,12 +299,7 @@ struct PlayerMoreSheet: View {
                             Button {
                                 session.setQuality(quality)
                             } label: {
-                                Text(qualityShortLabel(quality))
-                                    .font(.caption.weight(selected ? .semibold : .regular))
-                                    .foregroundStyle(selected ? .white : .white.opacity(0.72))
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 32)
-                                    .background(segmentedFill(selected: selected), in: RoundedRectangle(cornerRadius: 9))
+                                qualityOptionLabel(quality, selected: selected)
                             }
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -353,14 +348,7 @@ struct PlayerMoreSheet: View {
                     Button {
                         if !selected { model.playerAspectModes[landscape: !isPortrait] = mode }
                     } label: {
-                        Text(mode.label)
-                            .font(.caption.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? .white : .white.opacity(0.72))
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.8)
-                            .frame(maxWidth: .infinity, minHeight: 32)
-                            .background(segmentedFill(selected: selected), in: RoundedRectangle(cornerRadius: 9))
-                            .contentShape(Rectangle())
+                        aspectOptionLabel(mode, selected: selected)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -380,6 +368,34 @@ struct PlayerMoreSheet: View {
         let base = "\(session.qualityLabel) · \(PlaybackSpeed.label(model.speed))"
         if sleepTimer.isActive { return "\(base) · 定时" }
         return base
+    }
+
+    private func qualityOptionLabel(_ quality: String, selected: Bool) -> some View {
+        let foreground: Color = selected ? .white : Color.white.opacity(0.72)
+        let weight: Font.Weight = selected ? .semibold : .regular
+        let fill = segmentedFill(selected: selected)
+        let shape = RoundedRectangle(cornerRadius: 9)
+        return Text(qualityShortLabel(quality))
+            .font(.caption.weight(weight))
+            .foregroundStyle(foreground)
+            .frame(maxWidth: .infinity)
+            .frame(height: 32)
+            .background(fill, in: shape)
+    }
+
+    private func aspectOptionLabel(_ mode: PlayerAspectMode, selected: Bool) -> some View {
+        let foreground: Color = selected ? .white : Color.white.opacity(0.72)
+        let weight: Font.Weight = selected ? .semibold : .regular
+        let fill = segmentedFill(selected: selected)
+        let shape = RoundedRectangle(cornerRadius: 9)
+        return Text(mode.label)
+            .font(.caption.weight(weight))
+            .foregroundStyle(foreground)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(fill, in: shape)
+            .contentShape(Rectangle())
     }
 
     private func segmentedFill(selected: Bool) -> AnyShapeStyle {

@@ -129,6 +129,28 @@ struct RSSLibraryRegressionTests {
         #expect(try store.get(origin: article.origin, link: article.link, key: "key") == "rule-committed")
     }
 
+    @Test func videoSourceResolvesContentRuleAndStoresPlaybackPosition() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = try LegadoDatabase(url: directory.appendingPathComponent("rss.sqlite3"))
+        var source = source()
+        source.type = 2
+        source.ruleContent = "$.url"
+        let article = RssArticle(origin: source.sourceUrl, sort: "全部", title: "直播频道", link: source.sourceUrl + "/channel")
+        let transport = RSSSequenceTransport(bodies: [#"{"url":"/live/channel.m3u8"}"#])
+        let model = RSSLibraryModel(database: database, service: .init(transport: transport, networkPolicy: .init()))
+        await model.read(article)
+        await model.toggleStar(article)
+
+        let stream = try await model.resolveVideoStream(for: article, source: source)
+        #expect(stream.url.absoluteString == source.sourceUrl + "/live/channel.m3u8")
+
+        await model.updatePlaybackPosition(for: article, seconds: 42_000)
+        #expect(model.records.first?.durPos == 42_000)
+        #expect(model.stars.first?.durPos == 42_000)
+        #expect(try await database.findRssReadRecord(record: article.link, origin: article.origin)?.durPos == 42_000)
+    }
+
     @Test func failedContentScriptDoesNotPersistPartialArticleMutations() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

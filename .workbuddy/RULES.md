@@ -1,11 +1,16 @@
 # Legado iOS 项目规则
 
-> 本文件是 `D:\workbudySpace\IPhoneApp\legado-ios-main`（阅读 App / Legado iOS）的长期规则，对后续所有改动生效。
+> 本文件适用于两台电脑上的阅读 App（iOS / iPadOS）仓库，长期规则对后续所有改动生效。
+>
+> 路径对照（两台电脑的工作目录结构相同，仅盘符/目录前缀不同，规则中出现的仓库路径均指当前电脑对应的路径）：
+> - 电脑 A：iOS 仓库 `D:\workbudySpace\IPhoneApp\legado-ios-main`，安卓参考项目 `D:\workbudySpace\IPhoneApp\read---backup-develop`
+> - 电脑 B：iOS 仓库 `F:\workbudySpace\iphone\test`，安卓参考项目 `F:\workbudySpace\iphone\read---backup-develop`
+>
 > 规则文件与变动记录随代码一起提交到仓库的 `.workbuddy/` 目录；每次改动必须同步更新 `.workbuddy/CHANGELOG.md`，后续任何规则新增或修改也必须同步更新本文件与 `.workbuddy/CHANGELOG.md`。
 
 ## 1. 项目定位
 
-- 本仓库 `D:\workbudySpace\IPhoneApp\legado-ios-main` 是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 15，Swift 6；App 显示名称保持「阅读」。
+- 本仓库（iOS）是后续持续更新的**阅读 App（iOS / iPadOS）项目**，最低 iOS 15，Swift 6；App 显示名称保持「阅读」。仓库路径见上方路径对照。
 - 主要目录：
   - `App/`：SwiftUI 页面（`App/Features/<Feature>`）、应用入口 `LegadoApp.swift`、`RootTabView.swift`、`DesignSystem.swift` 与资源。
   - `Sources/LegadoCore/`：书源、规则引擎、网络、持久化、搜索、阅读、RSS、同步、TTS 等核心逻辑。
@@ -15,7 +20,7 @@
 
 ## 2. 安卓版参考项目
 
-- 安卓版阅读 App 位于 `D:\workbudySpace\IPhoneApp\read---backup-develop`，是**只读参考**，不要修改、不要提交到本仓库。
+- 安卓版阅读 App 位于当前电脑对应的 `read---backup-develop` 目录（路径见上方路径对照），是**只读参考**，不要修改、不要提交到本仓库。
 - iOS 版做功能补全、交互对齐或修 bug 时，优先到安卓项目中查对应实现（`app/`、`modules/`、书源规则、阅读排版、TTS、同步、导入导出等），理解其数据模型与边界逻辑后再用 Swift 惯用方式实现。
 - 参考安卓逻辑不等于照搬：保持 iOS 现有的分层、命名、Swift 6 并发安全与 SwiftUI 架构；两端行为有差异时以 iOS 现有约定为准，并在提交说明里写清取舍。
 

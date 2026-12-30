@@ -20,6 +20,7 @@ public struct ResolvedVideoStream: Sendable, Equatable {
 public enum VideoSourceError: Error, Equatable, LocalizedError, Sendable {
     case empty
     case unsupportedManifest(String)
+    case unsupportedScheme(String)
     case localFile(String)
     case parserPage(String)
     case invalidURL(String)
@@ -30,6 +31,8 @@ public enum VideoSourceError: Error, Equatable, LocalizedError, Sendable {
             "书源未返回视频地址。"
         case .unsupportedManifest(let detail):
             "该视频为 DASH（mpd）清单，iOS 原生播放器不支持，无法播放。\(detail)"
+        case .unsupportedScheme(let value):
+            "iOS 原生播放器不支持 RTMP/RTSP 地址，请使用 HLS（m3u8）直播源。\(value)"
         case .localFile(let path):
             "该视频依赖安卓本地文件：\(path)，iOS 无法播放。"
         case .parserPage(let value):
@@ -59,6 +62,55 @@ public struct VideoSourceResolver: Sendable {
         source: BookSource,
         posterURL: String? = nil
     ) async throws -> ResolvedVideoStream {
+        let baseURL = URL(string: chapter.baseUrl)
+            ?? URL(string: chapter.url)
+            ?? URL(string: source.bookSourceUrl)
+        let context = URLTemplateContext(source: source, book: book, chapter: chapter)
+        let defaultHeaders = (try? BookSourceHeaderResolver().resolve(source)) ?? [:]
+        return try resolve(
+            rawContent: rawContent,
+            baseURL: baseURL,
+            source: source,
+            context: context,
+            defaultHeaders: defaultHeaders,
+            posterURL: posterURL
+        )
+    }
+
+    /// Mirrors Android's `VideoPlay` RSS branch: `ruleContent` may be empty
+    /// (the article link is the stream URL) or resolve to a stream/JSON address.
+    public func resolveRSS(
+        rawContent: String,
+        baseURL: URL?,
+        article: RssArticle,
+        source: RssSource,
+        posterURL: String? = nil
+    ) throws -> ResolvedVideoStream {
+        let adapter = source.bookSourceAdapter
+        let resolvedBase = baseURL
+            ?? URL(string: article.link)
+            ?? URL(string: article.origin)
+            ?? URL(string: source.sourceUrl)
+        let context = URLTemplateContext(source: adapter, rssArticle: article)
+        let defaultHeaders = (try? BookSourceHeaderResolver().resolve(adapter)) ?? [:]
+        return try resolve(
+            rawContent: rawContent,
+            baseURL: resolvedBase,
+            source: adapter,
+            context: context,
+            defaultHeaders: defaultHeaders,
+            posterURL: posterURL
+        )
+    }
+
+    private func resolve(
+        rawContent: String,
+        baseURL: URL?,
+        source: BookSource,
+        context: URLTemplateContext,
+        defaultHeaders: [String: String],
+        posterURL: String?
+    ) throws -> ResolvedVideoStream {
         var text = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw VideoSourceError.empty }
         if text.hasPrefix("\"") && text.hasSuffix("\"") && text.count > 2 {
@@ -108,29 +160,32 @@ public struct VideoSourceResolver: Sendable {
         if lower.hasPrefix("file://") {
             throw VideoSourceError.localFile(candidate)
         }
-        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") && !lower.hasPrefix("rtmp") && !lower.hasPrefix("rtsp") {
+        if lower.hasPrefix("rtmp://") || lower.hasPrefix("rtmps://") || lower.hasPrefix("rtsp://") {
+            throw VideoSourceError.unsupportedScheme(candidate)
+        }
+        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
             // 解析页 URL：仅当路径指向播放器页面且无法直接作为媒体地址时给出明确提示。
             if lower.contains("dplayer") || lower.contains("jx.") || lower.contains("parse") || lower.contains(".html") {
                 throw VideoSourceError.parserPage(candidate)
             }
-            throw VideoSourceError.invalidURL(candidate)
+            let looksRelative = candidate.hasPrefix("/") || candidate.hasPrefix("./") || candidate.hasPrefix("../")
+                || candidate.contains("/") || candidate.contains(".") || candidate.contains("?")
+            guard looksRelative, let baseURL,
+                  let absolute = URL(string: candidate, relativeTo: baseURL)?.absoluteURL,
+                  let scheme = absolute.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                throw VideoSourceError.invalidURL(candidate)
+            }
+            candidate = absolute.absoluteString
         }
 
-        var baseHeaders: [String: String] = [:]
-        if let resolved = try? BookSourceHeaderResolver().resolve(source) {
-            baseHeaders = resolved
-        }
-        let baseURL = URL(string: chapter.baseUrl)
-            ?? URL(string: chapter.url)
-            ?? URL(string: source.bookSourceUrl)
         var preparedURL: URL
         var preparedHeaders: [String: String]
         do {
             let prepared = try LegadoURLBuilder().prepare(
                 candidate,
-                context: URLTemplateContext(source: source, book: book, chapter: chapter),
+                context: context,
                 baseURL: baseURL,
-                defaultHeaders: baseHeaders
+                defaultHeaders: defaultHeaders
             )
             preparedURL = prepared.url
             preparedHeaders = prepared.headers
@@ -140,7 +195,7 @@ public struct VideoSourceResolver: Sendable {
                 throw VideoSourceError.invalidURL(candidate)
             }
             preparedURL = fallback
-            preparedHeaders = baseHeaders
+            preparedHeaders = defaultHeaders
         }
         for (key, value) in extraHeaders {
             for existing in Array(preparedHeaders.keys) where existing.caseInsensitiveCompare(key) == .orderedSame {
@@ -151,6 +206,10 @@ public struct VideoSourceResolver: Sendable {
         // AVPlayer 不接受 UA 为空的 null 覆盖；统一补齐移动端 UA。
         if preparedHeaders["User-Agent"] == nil {
             preparedHeaders["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        }
+        let cookie = LegadoCookieStore.shared.cookieHeader(for: preparedURL.absoluteString)
+        if !cookie.isEmpty, !preparedHeaders.keys.contains(where: { $0.caseInsensitiveCompare("Cookie") == .orderedSame }) {
+            preparedHeaders["Cookie"] = cookie
         }
         if preparedURL.pathExtension.lowercased() == "mpd" {
             throw VideoSourceError.unsupportedManifest(preparedURL.absoluteString)

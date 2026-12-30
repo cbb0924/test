@@ -61,6 +61,7 @@ private final class ReaderVideoSession: ObservableObject {
     private var lastSavedMs = -1
     private var lastSaveDate = Date.distantPast
     private var loadGeneration = 0
+    private var resumesLiveOnForeground = false
 
     init(reader: ReaderViewModel, library: BookLibraryModel, activity: ReadingActivityModel) {
         self.reader = reader
@@ -89,6 +90,7 @@ private final class ReaderVideoSession: ObservableObject {
     func stop(onFinish: (@MainActor (ReaderViewModel) -> Void)?) {
         guard active else { return }
         active = false
+        resumesLiveOnForeground = false
         saveProgress(force: true)
         loadTask?.cancel()
         loadTask = nil
@@ -154,8 +156,24 @@ private final class ReaderVideoSession: ObservableObject {
     }
 
     func pauseForBackground() {
+        let playing = player.timeControlStatus == .playing || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        resumesLiveOnForeground = isLive && playing
         player.pause()
         saveProgress(force: true)
+    }
+
+    func resumeAfterBackground() {
+        guard active, resumesLiveOnForeground else {
+            resumesLiveOnForeground = false
+            return
+        }
+        resumesLiveOnForeground = false
+        guard isLive else { return }
+        if errorMessage != nil || player.currentItem == nil {
+            load()
+        } else {
+            player.play()
+        }
     }
 
     private func configureAudioSession() {
@@ -210,23 +228,25 @@ private final class ReaderVideoSession: ObservableObject {
     private func tick(_ time: CMTime) {
         guard active else { return }
         if let item = player.currentItem {
-            let rawDuration = item.duration.seconds
-            let live = !(rawDuration.isFinite && rawDuration > 0)
-            if live != isLive { isLive = live }
-            let resolvedDuration = live ? 0 : rawDuration
-            if abs(resolvedDuration - duration) > 0.05 { duration = resolvedDuration }
-            if item.status == .failed {
-                let message = item.error?.localizedDescription ?? "视频加载失败。"
-                if errorMessage != message { errorMessage = message }
+            if item.status == .readyToPlay {
+                let rawDuration = item.duration.seconds
+                let live = !(rawDuration.isFinite && rawDuration > 0)
+                if live != isLive { isLive = live }
+                let resolvedDuration = live ? 0 : rawDuration
+                if abs(resolvedDuration - duration) > 0.05 { duration = resolvedDuration }
+            } else if item.status == .failed, errorMessage == nil {
+                errorMessage = item.error?.localizedDescription ?? "视频加载失败。"
             }
         }
         let seconds = time.seconds
         if seconds.isFinite, seconds >= 0 {
             if abs(seconds - currentTime) > 0.15 { currentTime = seconds }
-            let now = Date()
-            if now.timeIntervalSince(lastSaveDate) >= 5 {
-                lastSaveDate = now
-                persist(position: Int((seconds * 1000).rounded()), force: false)
+            if !isLive {
+                let now = Date()
+                if now.timeIntervalSince(lastSaveDate) >= 5 {
+                    lastSaveDate = now
+                    persist(position: Int((seconds * 1000).rounded()), force: false)
+                }
             }
         }
     }
@@ -321,6 +341,7 @@ private final class ReaderVideoSession: ObservableObject {
                     let live = !(rawDuration.isFinite && rawDuration > 0)
                     self.isLive = live
                     self.duration = live ? 0 : rawDuration
+                    if live { self.player.play() }
                 case .failed:
                     self.isLoading = false
                     self.errorMessage = error ?? "视频加载失败。"
@@ -337,17 +358,22 @@ private final class ReaderVideoSession: ObservableObject {
         Task { [weak self] in
             // Wait for the item to become ready before seeking and playing so
             // HLS streams start at the saved position instead of the beginning.
-            for _ in 0..<40 {
+            for _ in 0..<150 {
                 guard let self, self.active, self.player.currentItem === item else { return }
                 if item.status == .readyToPlay { break }
                 if item.status == .failed { return }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             guard let self, self.active, self.player.currentItem === item, item.status == .readyToPlay else { return }
-            if resumeMilliseconds > 1000, !stream.url.absoluteString.lowercased().hasSuffix(".mpd") {
-                let duration = item.duration.seconds
-                let target = duration.isFinite ? min(Double(resumeMilliseconds) / 1000, max(duration - 2, 0)) : Double(resumeMilliseconds) / 1000
-                await self.player.seek(to: CMTime(seconds: max(target, 0), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            let rawDuration = item.duration.seconds
+            let live = !(rawDuration.isFinite && rawDuration > 0)
+            self.isLive = live
+            self.duration = live ? 0 : rawDuration
+            if !live, resumeMilliseconds > 1000, !stream.url.absoluteString.lowercased().hasSuffix(".mpd") {
+                let target = min(Double(resumeMilliseconds) / 1000, max(rawDuration - 2, 0))
+                if target > 0 {
+                    await self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
             }
             self.isLoading = false
             self.player.play()
@@ -464,6 +490,9 @@ private final class ReaderVideoSession: ObservableObject {
     }
 
     private func saveProgress(force: Bool = false) {
+        guard !isLive else { return }
+        let rawDuration = player.currentItem?.duration.seconds ?? duration
+        guard rawDuration.isFinite, rawDuration > 0 else { return }
         let seconds = player.currentTime().seconds
         guard seconds.isFinite, seconds >= 0 else { return }
         persist(position: Int((seconds * 1000).rounded()), force: force)
@@ -471,7 +500,7 @@ private final class ReaderVideoSession: ObservableObject {
 
     /// Throttle duplicate writes but always persist explicit checkpoints.
     private func persist(position: Int, force: Bool) {
-        guard position > 0, let chapter = reader.currentChapter, !chapter.isVolume else { return }
+        guard !isLive, position > 0, let chapter = reader.currentChapter, !chapter.isVolume else { return }
         if !force, abs(position - lastSavedMs) < 500 { return }
         lastSavedMs = position
         let book = reader.book
@@ -547,7 +576,6 @@ struct ReaderVideoView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
-        .preferredColorScheme(.dark)
         .navigationBarHidden(true)
         .navigationBarBackButtonHidden(true)
         .readingTabBarHidden()
@@ -563,6 +591,7 @@ struct ReaderVideoView: View {
         }
         .onChange(of: phase) { phase in
             if phase == .background { session.pauseForBackground() }
+            else if phase == .active { session.resumeAfterBackground() }
         }
         .onChange(of: session.chapterTitle) { _ in
             isScrubbing = false

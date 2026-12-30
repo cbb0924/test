@@ -56,6 +56,7 @@
 		C7B100000000000000000000 /* ReaderInlineMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7F100000000000000000000 /* ReaderInlineMedia.swift */; };
 		A10000000000000000000025 /* ReaderViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002C /* ReaderViewModel.swift */; };
 		A10000000000000000000026 /* ReadingStatisticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002D /* ReadingStatisticsView.swift */; };
+		A10000000000000000000027 /* RSSVideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000002E /* RSSVideoPlayerView.swift */; };
 		CC1500000000000000000001 /* Compatibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC1500000000000000000002 /* Compatibility.swift */; };
 		A10000000000000000000009 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* DesignSystem.swift */; };
 		A1000000000000000000000A /* DemoContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000B /* DemoContent.swift */; };
@@ -268,6 +269,7 @@
 		C7F100000000000000000000 /* ReaderInlineMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderInlineMedia.swift; sourceTree = "<group>"; };
 		A2000000000000000000002C /* ReaderViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderViewModel.swift; sourceTree = "<group>"; };
 		A2000000000000000000002D /* ReadingStatisticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingStatisticsView.swift; sourceTree = "<group>"; };
+		A2000000000000000000002E /* RSSVideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSVideoPlayerView.swift; sourceTree = "<group>"; };
 		CC1500000000000000000002 /* Compatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Compatibility.swift; sourceTree = "<group>"; };
 		A2000000000000000000000A /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		A2000000000000000000000B /* DemoContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoContent.swift; sourceTree = "<group>"; };
@@ -837,6 +839,7 @@
 				A20000000000000000000017 /* RSSViews.swift */,
 				A20000000000000000000018 /* RSSSourceEditorView.swift */,
 				A20000000000000000000019 /* RSSWebReaderView.swift */,
+				A2000000000000000000002E /* RSSVideoPlayerView.swift */,
 				A20000000000000000000020 /* RSSSourceDebugView.swift */,
 				A20000000000000000000021 /* RSSAddBookView.swift */,
 			);
@@ -1125,6 +1128,7 @@
 				A10000000000000000000016 /* RSSViews.swift in Sources */,
 				A10000000000000000000017 /* RSSSourceEditorView.swift in Sources */,
 				A10000000000000000000018 /* RSSWebReaderView.swift in Sources */,
+				A10000000000000000000027 /* RSSVideoPlayerView.swift in Sources */,
 				A10000000000000000000019 /* RSSSourceDebugView.swift in Sources */,
 				A1000000000000000000001A /* RSSAddBookView.swift in Sources */,
 				A1000000000000000000001B /* RuleSubscriptionView.swift in Sources */,

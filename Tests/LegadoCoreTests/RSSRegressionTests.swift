@@ -130,6 +130,75 @@ struct RSSRegressionTests {
         )
         #expect(report.result.nextURL == template)
     }
+
+    @Test func rssLiveVideoResolvesRelativeLinkWithSourceHeaders() throws {
+        var source = RssSource(sourceUrl: "https://live.example", sourceName: "直播源")
+        source.type = 2
+        source.header = #"{"Referer":"https://live.example/player","User-Agent":"LiveUA"}"#
+        var article = RssArticle(origin: source.sourceUrl, sort: "全部", title: "CCTV-1", link: "/live/cctv1.m3u8")
+        article.image = "/logo.png"
+
+        let stream = try VideoSourceResolver().resolveRSS(
+            rawContent: article.link,
+            baseURL: URL(string: source.sourceUrl),
+            article: article,
+            source: source,
+            posterURL: article.image
+        )
+
+        #expect(stream.url.absoluteString == "https://live.example/live/cctv1.m3u8")
+        #expect(stream.headers["Referer"] == "https://live.example/player")
+        #expect(stream.headers["User-Agent"] == "LiveUA")
+        #expect(stream.posterURL?.absoluteString == "https://live.example/logo.png")
+    }
+
+    @Test func rssVideoRuleSupportsJSONPayloadAndHeaderSeparator() throws {
+        var source = RssSource(sourceUrl: "https://live.example", sourceName: "直播源")
+        source.type = 2
+        let article = RssArticle(origin: source.sourceUrl, sort: "全部", title: "频道", link: "https://live.example/channel")
+        let resolver = VideoSourceResolver()
+
+        let json = try resolver.resolveRSS(
+            rawContent: #"{"url":"stream.m3u8","headers":{"Authorization":"Bearer token"}}"#,
+            baseURL: URL(string: "https://cdn.example/live/page.html"),
+            article: article,
+            source: source
+        )
+        #expect(json.url.absoluteString == "https://cdn.example/live/stream.m3u8")
+        #expect(json.headers["Authorization"] == "Bearer token")
+
+        let separated = try resolver.resolveRSS(
+            rawContent: "https://cdn.example/live.m3u8\u{1F9E7}{\"Referer\":\"https://live.example/\"}",
+            baseURL: URL(string: article.link),
+            article: article,
+            source: source
+        )
+        #expect(separated.url.absoluteString == "https://cdn.example/live.m3u8")
+        #expect(separated.headers["Referer"] == "https://live.example/")
+    }
+
+    @Test func rssVideoRejectsDASHAndRTMPWithClearErrors() {
+        let source = RssSource(sourceUrl: "https://live.example", sourceName: "直播源")
+        let article = RssArticle(origin: source.sourceUrl, sort: "全部", title: "频道", link: source.sourceUrl + "/channel")
+        let resolver = VideoSourceResolver()
+
+        #expect(throws: VideoSourceError.unsupportedManifest("<MPD><Period/></MPD>")) {
+            _ = try resolver.resolveRSS(
+                rawContent: "<?xml version=\"1.0\"?><MPD><Period/></MPD>",
+                baseURL: URL(string: article.link),
+                article: article,
+                source: source
+            )
+        }
+        #expect(throws: VideoSourceError.unsupportedScheme("rtmp://live.example/app/stream")) {
+            _ = try resolver.resolveRSS(
+                rawContent: "rtmp://live.example/app/stream",
+                baseURL: URL(string: article.link),
+                article: article,
+                source: source
+            )
+        }
+    }
 }
 
 private struct RSSFixtureTransport: HTTPTransport {

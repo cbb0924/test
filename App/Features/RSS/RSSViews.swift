@@ -362,6 +362,7 @@ private struct RSSArticleCard: View {
 
 private struct RSSArticleDetailView: View {
     @EnvironmentObject private var library: RSSLibraryModel
+    @Environment(\.dismiss) private var dismiss
     let article: RssArticle
     let source: RssSource
     @State private var mode: RSSReadingMode?
@@ -373,9 +374,22 @@ private struct RSSArticleDetailView: View {
     private enum MenuDestination { case login, editSource, debugSource }
     @State private var menuDestination: MenuDestination?
 
+    private var isVideoArticle: Bool {
+        article.type == 2 || source.type == 2
+    }
+
     var body: some View {
+        if isVideoArticle {
+            RSSVideoPlayerView(article: article, source: source, library: library) { dismiss() }
+                .task(id: article.id) { await library.read(article) }
+        } else {
+            articleBody
+        }
+    }
+
+    private var articleBody: some View {
         let speechIsActive = speech.isSpeaking || speech.isPaused
-        Group {
+        return Group {
             if let mode {
                 RSSWebReaderView(mode: mode, source: source, onTextChange: { speechText = $0 }, onAction: handleWebAction)
                     .id(reloadID)

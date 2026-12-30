@@ -302,6 +302,54 @@ final class RSSLibraryModel: ObservableObject {
             return policy.mode(article: article, source: source)
         }
     }
+
+    /// Resolves the playable address for a video/live RSS article: an empty
+    /// `ruleContent` uses the article link directly, otherwise the content rule
+    /// runs first and its result becomes the stream address.
+    func resolveVideoStream(for article: RssArticle, source: RssSource) async throws -> ResolvedVideoStream {
+        let resolver = VideoSourceResolver()
+        let rule = source.ruleContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if rule.isEmpty {
+            let baseURL = URL(string: article.origin) ?? URL(string: source.sourceUrl)
+            return try resolver.resolveRSS(
+                rawContent: article.link,
+                baseURL: baseURL,
+                article: article,
+                source: source,
+                posterURL: article.image
+            )
+        }
+        let fetched = try await service.contentDetailed(article: article, rule: rule, source: source)
+        let baseURL = URL(string: fetched.finalURL)
+            ?? URL(string: article.link)
+            ?? URL(string: article.origin)
+        return try resolver.resolveRSS(
+            rawContent: fetched.content,
+            baseURL: baseURL,
+            article: fetched.article,
+            source: source,
+            posterURL: article.image
+        )
+    }
+
+    func updatePlaybackPosition(for article: RssArticle, seconds: Int) async {
+        let position = max(0, seconds)
+        do {
+            try await trackWrite {
+                if var record = try await recordRepository.record(article.link, origin: article.origin) {
+                    record.durPos = position
+                    try await recordRepository.update([record])
+                }
+                if var star = try await starRepository.star(origin: article.origin, link: article.link) {
+                    star.durPos = position
+                    try await starRepository.save(star)
+                }
+                records = try await recordRepository.all()
+                stars = try await starRepository.all()
+            }
+        } catch {
+        }
+    }
     func toggleStar(_ article: RssArticle) async {
         do {
             try await trackWrite {

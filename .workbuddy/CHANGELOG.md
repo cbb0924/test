@@ -2,6 +2,28 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（视频返回闪黑修复 + 直播书源原生播放 + 双电脑路径规则）
+
+- **类型**：体验修复 / 功能补全 / 规则
+- **改动摘要**：
+  1. 修复播放视频后 App 样式变黑、返回时闪黑 1–2 秒：移除 `ReaderVideoView` 的 `.preferredColorScheme(.dark)`，视频页不再通过 SwiftUI 外观偏好覆盖整个窗口/导航栈，只保留视频区域自身黑色背景；返回阅读/书架立即使用 App 配置外观。
+  2. 对齐安卓 `ReadRss` / `VideoPlay` / `RssSource.type == 2` 的直播与视频订阅源逻辑：
+     - `VideoSourceResolver` 新增 `resolveRSS`，支持 `ruleContent` 为空时直接播放文章链接、正文规则解析地址、相对地址补全、`url🧧{headers}` 与 JSON 地址/请求头、书源自定义 `header` 与 Cookie；对 RTMP/RTSP 与 DASH（mpd）给出明确不支持提示。
+     - `RSSLibraryModel` 新增 `resolveVideoStream` 与 `updatePlaybackPosition`，直播/视频文章的播放进度按毫秒写入 RSS 阅读记录与收藏。
+     - 新增 `RSSVideoPlayerView`：使用原生 `AVPlayer` 播放 HLS（m3u8）直播与点播流，注入请求头；提供直播标识、无进度条/禁止拖动/不保存直播进度、后台暂停与直播回前台续播、失败重试、横竖屏全屏与锁屏控制区；支持从历史 `durPos` 续播点播视频。
+     - RSS 文章详情在 `article.type == 2` 或 `source.type == 2` 时直接进入原生播放器；RSS 源编辑器的类型文案改为「视频 / 直播」并补充配置说明。
+  3. 普通视频/直播书源（`bookSourceType == 4`）补充直播处理：直播流跳过续播定位与进度持久化，播放器就绪即起播，后台暂停后回到前台自动续播；等待就绪超时提升到 15 秒。
+  4. 项目规则补充两台电脑的路径对照：电脑 A 为 `D:\workbudySpace\IPhoneApp\legado-ios-main` / `D:\workbudySpace\IPhoneApp\read---backup-develop`，电脑 B 为 `F:\workbudySpace\iphone\test` / `F:\workbudySpace\iphone\read---backup-develop`；并同步更新项目规则记忆。
+- **关键文件**：
+  - `App/Features/Reader/ReaderVideoView.swift`
+  - `App/Features/RSS/RSSVideoPlayerView.swift`（新增，已加入 Xcode 工程并排除出 SPM 页面模型 target）
+  - `App/Features/RSS/RSSLibraryModel.swift`、`App/Features/RSS/RSSViews.swift`、`App/Features/RSS/RSSSourceEditorView.swift`
+  - `Sources/LegadoCore/Book/VideoSourceResolver.swift`
+  - `Tests/LegadoCoreTests/RSSRegressionTests.swift`、`Tests/LegadoAppModelsTests/RSSLibraryRegressionTests.swift`
+  - `.workbuddy/RULES.md`、`.workbuddy/CHANGELOG.md`、`Legado.xcodeproj/project.pbxproj`、`Package.swift`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`App/Resources` JSON 校验通过；`scripts/tests` 8 项单测通过；`git diff --check` 与尾随空格检查干净；新增 RSS 直播解析与播放进度测试随 CI 构建校验。
+- **构建记录**：随本次提交触发 GitHub Actions `Build IPA`，成功后补充运行链接与 IPA 校验信息。
+
 ## 2026-12-30（项目规则同步与路径更新）
 
 - **类型**：规则 / 文档

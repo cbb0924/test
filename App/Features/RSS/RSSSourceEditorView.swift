@@ -60,9 +60,13 @@ struct RSSSourceEditorView: View {
                 optionalField("起始JS", \.startJs, axis: .vertical)
                 Toggle("输出网页日志", isOn: $source.showWebLog)
             }
-            Section("其他") {
+            Section(
+                header: Text("其他"),
+                footer: Text("视频 / 直播：点击文章后直接用内置播放器播放，支持 HLS（m3u8）直播流与自定义请求头。正文规则留空时直接播放文章链接；填写后由正文规则解析播放地址。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            ) {
                 Stepper("自定义排序：\(source.customOrder)", value: $source.customOrder)
-                Picker("类型", selection: $source.type) { Text("网页").tag(0); Text("图片").tag(1); Text("视频").tag(2) }
+                Picker("类型", selection: $source.type) { Text("网页").tag(0); Text("图片").tag(1); Text("视频 / 直播").tag(2) }
                 Toggle("启用预加载", isOn: $source.preload)
                 Toggle("优先加载缓存", isOn: $source.cacheFirst)
                 optionalField("搜索URL", \.searchUrl, axis: .vertical)

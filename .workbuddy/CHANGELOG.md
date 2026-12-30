@@ -2,6 +2,18 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（歌单返回修复 + AES-128 加密 HLS 缓存 + 文件夹置顶与滑动删除动画 + 滚动条去白杠 + 全局侧边栏）
+
+- **类型**：修复 / 功能 / 体验优化
+- **改动摘要**：
+  1. 音乐歌单返回：`MediaCollectionHomeView` 支持 `showsCloseButton`，`MediaMusicView` 作为 `fullScreenCover` 根页面时左上角显示「关闭」按钮（调用 `dismiss()`），解决进入「我的歌单」后无返回键、左右滑无效无法退出的问题；从整书离线页面推入时仍使用系统返回。
+  2. 加密 HLS 缓存：`VideoCacheStore.downloadHLS` 支持 `#EXT-X-KEY:METHOD=AES-128`：解析 `URI` 与 `IV`（缺省按 `#EXT-X-MEDIA-SEQUENCE` 推导序列号 IV），带请求头下载密钥（兼容 16 字节原始密钥、十六进制与 Base64 文本），用 CommonCrypto AES-128-CBC（PKCS7，失败回退无填充）解密分片后以明文写入并重写清单（移除密钥行）；`#EXT-X-MAP` 分片解密失败时保留原始内容兼容未加密初始化分片；SAMPLE-AES / FairPlay 等 DRM 仍明确提示不支持；新增 `VideoCacheError.decryptionFailed` 并调整 `encryptedPlaylist` 文案。
+  3. 文件夹（歌单 / 播放单 / 图库）置顶与删除体验：`MediaCollectionHomeView` 左滑操作补齐「置顶 / 取消置顶、重命名、删除」，并新增长按菜单（`contextMenu`）提供同样操作；删除按钮去掉 `role: .destructive` 改为红色非破坏样式并禁用全滑删除，避免弹确认框时行瞬间消失再闪回；确认删除与取消都带弹簧动画，并用行标识刷新让已滑开的行平滑收回；文件夹详情页条目的左滑「移除」同样改为非破坏按钮并补取消/确认动画。
+  4. 自绘滚动条：移除 `DraggableScrollBarOverlay` 滑块上叠加的两个白色小竖条，仅保留胶囊底与描边。
+  5. 侧边栏全局化：`AppSidebarHost` 改由独立浮层窗口 `SidebarOverlayWindow` 承载（`SidebarOverlayInstaller` / `SidebarOverlayInstallerView`，挂在 `RootTabView` 背景），`AppSidebarEnvironment` 在 `LegadoApp.init` 中共享应用级模型；`SidebarHitRegions` 仅让把手和展开面板接收触摸、其余位置 `hitTest` 穿透，使侧边栏在阅读正文、音乐播放、视频播放等全屏模态页面也能显示；展开面板改为顶部模块名与关闭按钮固定、中间内容（实时状态 / 当前模块 / 媒体快捷控制）可滚动、底部「返回 / 设置 / 收起」固定，新增 `SidebarNavigationBack.goBack()` 实现返回上一级（优先回退最上层页面内导航栈，否则关闭最上层模态页），「收起」改为强调色填充 + 主色文字，不再使用灰色文字；同步更新 `SidebarSettingsView` 说明文案。
+- **涉及文件**：`Sources/LegadoCore/Media/VideoCacheStore.swift`、`App/Features/Media/MediaCenterViews.swift`、`App/Compatibility.swift`、`App/Features/Modules/ModuleViews.swift`、`App/Features/Settings/OtherSettingsView.swift`、`App/LegadoApp.swift`、`App/RootTabView.swift`。
+- **验证**：`scripts/tests` 8 项单测通过；`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；改动文件无尾随空格、`git diff --check` 通过；加密 HLS 与侧边栏浮层行为需以 GitHub Actions `Build IPA` 与实机验证为准。
+
 ## 2026-12-30（整书离线统一媒体缓存 + 音乐歌单 / 视频播放单 / 图库文件夹 + 视频与图片缓存 + 发现页下拉刷新修复 + 目录自绘滚动条）
 
 - **类型**：功能 / 修复 / 体验优化

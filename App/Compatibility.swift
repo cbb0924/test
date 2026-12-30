@@ -1476,12 +1476,6 @@ struct DraggableScrollBarOverlay: View {
                         .fill(ReadingTheme.accent.opacity(isDragging ? 0.95 : (model.isActive ? 0.86 : 0.48)))
                         .frame(width: thumbWidth, height: thumbHeight)
                         .overlay {
-                            VStack(spacing: 3) {
-                                Capsule().fill(Color.white.opacity(0.7)).frame(width: 3, height: 7)
-                                Capsule().fill(Color.white.opacity(0.7)).frame(width: 3, height: 7)
-                            }
-                        }
-                        .overlay {
                             Capsule().strokeBorder(Color.white.opacity(0.34), lineWidth: 0.6)
                         }
                         .shadow(color: .black.opacity(0.2), radius: 4, y: 1)

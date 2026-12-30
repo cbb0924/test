@@ -1,4 +1,5 @@
 import Combine
+import CommonCrypto
 import CryptoKit
 import Foundation
 import Network
@@ -8,6 +9,7 @@ public enum VideoCacheError: Error, LocalizedError, Sendable {
     case invalidContent
     case invalidPlaylist
     case encryptedPlaylist
+    case decryptionFailed
     case byteRangeUnsupported
     case missingCachedFile
     case writeFailed
@@ -17,7 +19,8 @@ public enum VideoCacheError: Error, LocalizedError, Sendable {
         case .emptyStream: "当前没有可缓存的视频地址。"
         case .invalidContent: "服务器返回的不是视频内容。"
         case .invalidPlaylist: "视频播放列表无法解析。"
-        case .encryptedPlaylist: "加密的 HLS 视频暂不支持离线缓存。"
+        case .encryptedPlaylist: "该视频使用 DRM 加密（SAMPLE-AES / FairPlay），暂不支持离线缓存。"
+        case .decryptionFailed: "加密视频解密失败，可能密钥无效或已过期。"
         case .byteRangeUnsupported: "按分片范围索引的视频暂不支持离线缓存。"
         case .missingCachedFile: "缓存文件不存在，可能已被系统清理。"
         case .writeFailed: "无法写入视频缓存文件。"
@@ -362,6 +365,7 @@ public final class VideoCacheStore: ObservableObject {
         return received
     }
 
+    /// 下载 HLS 媒体播放列表及其分片；支持 AES-128 加密（下载密钥后解密分片并重写为明文清单）。
     private nonisolated static func downloadHLS(
         stream: ResolvedVideoStream,
         staging: URL,
@@ -376,12 +380,14 @@ public final class VideoCacheStore: ObservableObject {
         }
         guard text.contains("#EXTM3U") else { throw VideoCacheError.invalidPlaylist }
         let rawLines = text.components(separatedBy: .newlines)
+        var mediaSequence = 0
         for line in rawLines {
-            let upper = line.uppercased()
-            if upper.hasPrefix("#EXT-X-KEY") || upper.hasPrefix("#EXT-X-SESSION-KEY") {
-                if !upper.contains("METHOD=NONE") { throw VideoCacheError.encryptedPlaylist }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.uppercased().hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                let value = trimmed.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+                mediaSequence = Int(value.trimmingCharacters(in: .whitespaces)) ?? 0
             }
-            if upper.hasPrefix("#EXT-X-BYTERANGE") { throw VideoCacheError.byteRangeUnsupported }
+            if trimmed.uppercased().hasPrefix("#EXT-X-BYTERANGE") { throw VideoCacheError.byteRangeUnsupported }
         }
         let segmentLines = rawLines.filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -397,10 +403,16 @@ public final class VideoCacheStore: ObservableObject {
         var downloaded = 0
         var bytes: Int64 = 0
         var lastReported = -1.0
-        let uriRegex = try? NSRegularExpression(pattern: #"URI="([^"]+)""#)
         var pendingMap = true
+        var keyCache: [String: Data] = [:]
 
-        func downloadSegment(_ raw: String, name: String) async throws {
+        func downloadSegment(
+            _ raw: String,
+            name: String,
+            key: HLSKey?,
+            sequence: Int,
+            lenient: Bool = false
+        ) async throws {
             guard let resolved = URL(string: raw, relativeTo: playlistURL)?.absoluteURL else {
                 throw VideoCacheError.invalidPlaylist
             }
@@ -408,7 +420,30 @@ public final class VideoCacheStore: ObservableObject {
             guard scheme == "http" || scheme == "https" else { throw VideoCacheError.invalidPlaylist }
             let destination = segmentsDirectory.appendingPathComponent(name)
             let size = try await downloadFile(url: resolved, headers: stream.headers, destination: destination) { _ in }
-            bytes += size
+            if let key {
+                let cacheKey = key.url.absoluteString
+                let keyData: Data
+                if let cached = keyCache[cacheKey] {
+                    keyData = cached
+                } else {
+                    let fetched = try await fetchKeyData(key, headers: stream.headers)
+                    keyCache[cacheKey] = fetched
+                    keyData = fetched
+                }
+                let encrypted = try Data(contentsOf: destination)
+                let iv = key.iv ?? sequenceIV(sequence)
+                if let decrypted = try? decryptAES128(encrypted, key: keyData, iv: iv) {
+                    try decrypted.write(to: destination, options: .atomic)
+                    bytes += Int64(decrypted.count)
+                } else if lenient {
+                    // 部分流的初始化分片并不加密，解密失败时保留原始内容。
+                    bytes += size
+                } else {
+                    throw VideoCacheError.decryptionFailed
+                }
+            } else {
+                bytes += size
+            }
             downloaded += 1
             let fraction = min(0.99, Double(downloaded) / Double(total + (pendingMap ? 1 : 0)))
             if fraction - lastReported >= 0.01 {
@@ -417,18 +452,40 @@ public final class VideoCacheStore: ObservableObject {
             }
         }
 
+        var currentKey: HLSKey?
+        var segmentSequence = mediaSequence
         for line in rawLines {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let upper = trimmed.uppercased()
+            if upper.hasPrefix("#EXT-X-KEY:") {
+                let attributes = parseHLSAttributes(trimmed)
+                let method = (attributes["METHOD"] ?? "NONE").uppercased()
+                if method == "NONE" {
+                    currentKey = nil
+                } else if method == "AES-128" {
+                    guard let rawURI = attributes["URI"],
+                          let keyURL = URL(string: rawURI, relativeTo: playlistURL)?.absoluteURL else {
+                        throw VideoCacheError.invalidPlaylist
+                    }
+                    let iv = attributes["IV"].flatMap { hexData($0) }
+                    currentKey = HLSKey(url: keyURL, iv: iv)
+                } else {
+                    // SAMPLE-AES / SAMPLE-AES-CTR 等 DRM 方案无法用普通 AES 密钥解密。
+                    throw VideoCacheError.encryptedPlaylist
+                }
+                // 分片解密后清单不再需要密钥声明。
+                continue
+            }
+            if upper.hasPrefix("#EXT-X-SESSION-KEY:") { continue }
             if upper.hasPrefix("#EXT-X-MAP:") {
                 pendingMap = false
-                if let regex = uriRegex, let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
-                   let range = Range(match.range(at: 1), in: trimmed) {
-                    let raw = String(trimmed[range])
+                let attributes = parseHLSAttributes(trimmed)
+                if let raw = attributes["URI"] {
                     let ext = URL(string: raw)?.pathExtension.lowercased() ?? ""
                     let name = "segments/init-\(String(format: "%03d", initIndex)).\(ext.isEmpty ? "mp4" : ext)"
                     initIndex += 1
-                    try await downloadSegment(raw, name: String(name.dropFirst("segments/".count)))
+                    try await downloadSegment(raw, name: String(name.dropFirst("segments/".count)),
+                                              key: currentKey, sequence: segmentSequence, lenient: true)
                     output.append(trimmed.replacingOccurrences(of: "URI=\"\(raw)\"", with: "URI=\"\(name)\""))
                     continue
                 }
@@ -442,13 +499,124 @@ public final class VideoCacheStore: ObservableObject {
             let ext = ["ts", "m4s", "mp4", "aac", "mp3"].contains(rawExt) ? rawExt : "ts"
             let name = "seg-\(String(format: "%05d", segmentIndex)).\(ext)"
             segmentIndex += 1
-            try await downloadSegment(trimmed, name: name)
+            try await downloadSegment(trimmed, name: name, key: currentKey, sequence: segmentSequence)
+            segmentSequence += 1
             output.append("segments/\(name)")
         }
         let rewritten = output.joined(separator: "\n")
         try rewritten.write(to: staging.appendingPathComponent("index.m3u8"), atomically: true, encoding: .utf8)
         try Task.checkCancellation()
         return (bytes, downloaded + 1)
+    }
+
+    private struct HLSKey: Sendable {
+        let url: URL
+        let iv: Data?
+    }
+
+    private nonisolated static func parseHLSAttributes(_ line: String) -> [String: String] {
+        guard let colon = line.firstIndex(of: ":") else { return [:] }
+        let body = line[line.index(after: colon)...]
+        var result: [String: String] = [:]
+        var key = ""
+        var value = ""
+        var inQuotes = false
+        var readingKey = true
+        for ch in body {
+            if readingKey {
+                if ch == "=" {
+                    readingKey = false
+                    value = ""
+                } else {
+                    key.append(ch)
+                }
+            } else if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == "," && !inQuotes {
+                result[key.trimmingCharacters(in: .whitespaces)] = value.trimmingCharacters(in: .whitespaces)
+                key = ""
+                value = ""
+                readingKey = true
+            } else {
+                value.append(ch)
+            }
+        }
+        if !readingKey {
+            result[key.trimmingCharacters(in: .whitespaces)] = value.trimmingCharacters(in: .whitespaces)
+        }
+        return result
+    }
+
+    private nonisolated static func fetchKeyData(
+        _ key: HLSKey,
+        headers: [String: String]
+    ) async throws -> Data {
+        var request = URLRequest(url: key.url)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        let response = try await URLSessionHTTPTransport.shared.data(for: request)
+        guard (200..<300).contains(response.statusCode) else { throw VideoCacheError.encryptedPlaylist }
+        let raw = response.data
+        let decoded: Data?
+        if raw.count == 16 {
+            decoded = raw
+        } else {
+            let text = String(decoding: raw, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            decoded = hexData(text) ?? Data(base64Encoded: text)
+        }
+        guard let keyData = decoded, keyData.count == 16 else { throw VideoCacheError.decryptionFailed }
+        return keyData
+    }
+
+    private nonisolated static func hexData(_ raw: String) -> Data? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix("0x") { text = String(text.dropFirst(2)) }
+        guard text.count == 32 else { return nil }
+        var data = Data(capacity: 16)
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
+    private nonisolated static func sequenceIV(_ sequence: Int) -> Data {
+        var value = UInt64(max(sequence, 0)).bigEndian
+        var data = Data(count: 16 - MemoryLayout<UInt64>.size)
+        withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+        return data
+    }
+
+    private nonisolated static func decryptAES128(_ data: Data, key: Data, iv: Data) throws -> Data {
+        guard data.count > 0, data.count % 16 == 0, key.count == 16, iv.count == 16 else {
+            throw VideoCacheError.decryptionFailed
+        }
+        func run(options: CCOptions) -> Data? {
+            var output = Data(count: data.count + 16)
+            var outLength = 0
+            let keyBytes = [UInt8](key)
+            let ivBytes = [UInt8](iv)
+            let status: CCCryptorStatus = output.withUnsafeMutableBytes { outPtr in
+                data.withUnsafeBytes { dataPtr in
+                    CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), options,
+                            keyBytes, 16, ivBytes,
+                            dataPtr.baseAddress, data.count,
+                            outPtr.baseAddress, outPtr.count, &outLength)
+                }
+            }
+            guard status == kCCSuccess else { return nil }
+            output.removeSubrange(outLength..<output.count)
+            return output
+        }
+        if let decrypted = run(options: CCOptions(kCCOptionPKCS7Padding)) { return decrypted }
+        if let decrypted = run(options: 0) { return decrypted }
+        throw VideoCacheError.decryptionFailed
     }
 
     private nonisolated static func fetchPlaylist(url: URL, headers: [String: String]) async throws -> String {

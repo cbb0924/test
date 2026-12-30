@@ -288,7 +288,7 @@ enum MediaTrackResolver {
 // MARK: - 媒体库（音乐歌单 / 视频播放单 / 图库）
 
 struct MediaMusicView: View {
-    var body: some View { MediaCollectionHomeView(kind: .music) }
+    var body: some View { MediaCollectionHomeView(kind: .music, showsCloseButton: true) }
 }
 
 struct MediaVideosView: View {
@@ -299,15 +299,18 @@ struct MediaImagesView: View {
     var body: some View { MediaCollectionHomeView(kind: .image) }
 }
 
-/// 文件夹列表：置顶优先，支持新建、重命名、删除与左滑置顶。
+/// 文件夹列表：置顶优先，支持新建、重命名、置顶、删除；长按或左滑都能操作。
 struct MediaCollectionHomeView: View {
     let kind: MediaCollectionKind
+    var showsCloseButton: Bool = false
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = MediaLibraryStore.shared
     @State private var showsNewFolder = false
     @State private var newFolderName = ""
     @State private var renaming: MediaFolder?
     @State private var renameName = ""
     @State private var deleting: MediaFolder?
+    @State private var swipeReset: [String: Int] = [:]
     @State private var message: String?
 
     var body: some View {
@@ -323,19 +326,39 @@ struct MediaCollectionHomeView: View {
                     } label: {
                         folderRow(folder)
                     }
-                    .swipeActions(edge: .leading) {
-                        Button(folder.isPinned ? "取消置顶" : "置顶") { togglePin(folder) }
-                            .tint(.orange)
+                    .id("\(folder.id)-\(swipeReset[folder.id] ?? 0)")
+                    .contextMenu {
+                        Button(folder.isPinned ? "取消置顶" : "置顶",
+                               systemImage: folder.isPinned ? "pin.slash" : "pin") {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { togglePin(folder) }
+                        }
+                        Button("重命名", systemImage: "pencil") {
+                            renameName = folder.name
+                            renaming = folder
+                        }
+                        Divider()
+                        Button("删除", systemImage: "trash", role: .destructive) {
+                            deleting = folder
+                        }
                     }
-                    .swipeActions(edge: .trailing) {
-                        Button("删除", role: .destructive) { deleting = folder }
-                        Button("重命名") { renameName = folder.name; renaming = folder }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("删除") { deleting = folder }
+                            .tint(.red)
+                        Button("重命名") {
+                            renameName = folder.name
+                            renaming = folder
+                        }
+                        .tint(.blue)
+                        Button(folder.isPinned ? "取消置顶" : "置顶") {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { togglePin(folder) }
+                        }
+                        .tint(.orange)
                     }
                 }
             } header: {
                 Text(kind.title)
             } footer: {
-                Text("左滑可置顶、重命名或删除；置顶的文件夹始终排在最前面。删除文件夹会一并移除其中的条目。")
+                Text("左滑或长按可置顶、重命名或删除；置顶的文件夹始终排在最前面。删除文件夹会一并移除其中的条目。")
             }
             if let message {
                 Section { Text(message).font(.caption).foregroundStyle(.red) }
@@ -344,6 +367,12 @@ struct MediaCollectionHomeView: View {
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if showsCloseButton {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
+                        .accessibilityLabel("关闭歌单")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { newFolderName = ""; showsNewFolder = true } label: {
                     Image(systemName: "folder.badge.plus")
@@ -362,11 +391,8 @@ struct MediaCollectionHomeView: View {
             Button("取消", role: .cancel) { renaming = nil }
         }
         .alert("删除文件夹", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-            Button("删除", role: .destructive) {
-                if let folder = deleting { deleteFolder(folder) }
-                deleting = nil
-            }
-            Button("取消", role: .cancel) { deleting = nil }
+            Button("删除", role: .destructive) { confirmDelete() }
+            Button("取消", role: .cancel) { cancelDelete() }
         } message: {
             if let folder = deleting {
                 Text("将删除「\(folder.name)」及其中 \(store.items(inFolder: folder.id).count) 个条目，无法恢复。")
@@ -424,6 +450,24 @@ struct MediaCollectionHomeView: View {
             message = nil
         } catch { message = error.localizedDescription }
     }
+
+    private func confirmDelete() {
+        guard let folder = deleting else { return }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            deleteFolder(folder)
+            deleting = nil
+            swipeReset[folder.id, default: 0] += 1
+        }
+    }
+
+    /// 取消删除时让已滑开的行平滑收回原位，避免列表先闪回再恢复。
+    private func cancelDelete() {
+        guard let folder = deleting else { return }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            deleting = nil
+            swipeReset[folder.id, default: 0] += 1
+        }
+    }
 }
 
 /// 文件夹详情：条目列表、置顶/排序/移动、导入本机文件、相册选图、缓存图片书与导出。
@@ -448,6 +492,7 @@ struct MediaFolderDetailView: View {
     @State private var exportRoute: MediaExportRoute?
     @State private var movingItem: MediaItem?
     @State private var removingItem: MediaItem?
+    @State private var itemSwipeReset: [String: Int] = [:]
 
     private struct MusicQueueRoute: Identifiable {
         let id = UUID()
@@ -487,6 +532,7 @@ struct MediaFolderDetailView: View {
                 }
                 ForEach(items) { item in
                     itemRow(item)
+                        .id("\(item.id)-\(itemSwipeReset[item.id] ?? 0)")
                 }
             }
         }
@@ -532,10 +578,18 @@ struct MediaFolderDetailView: View {
         }
         .alert("移除条目", isPresented: Binding(get: { removingItem != nil }, set: { if !$0 { removingItem = nil } }), presenting: removingItem) { item in
             Button("移除", role: .destructive) {
-                do { try store.removeItem(id: item.id); message = nil } catch { message = error.localizedDescription }
-                removingItem = nil
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    do { try store.removeItem(id: item.id); message = nil } catch { message = error.localizedDescription }
+                    removingItem = nil
+                    itemSwipeReset[item.id, default: 0] += 1
+                }
             }
-            Button("取消", role: .cancel) { removingItem = nil }
+            Button("取消", role: .cancel) {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    removingItem = nil
+                    itemSwipeReset[item.id, default: 0] += 1
+                }
+            }
         } message: { item in
             Text("从「\(store.folder(id: folderID)?.name ?? kind.title)」移除「\(item.title)」？导入到媒体库的本地文件会一并删除。")
         }
@@ -637,8 +691,9 @@ struct MediaFolderDetailView: View {
             Button(item.isPinned ? "取消置顶" : "置顶") { try? store.togglePinItem(id: item.id) }
                 .tint(.orange)
         }
-        .swipeActions(edge: .trailing) {
-            Button("移除", role: .destructive) { removingItem = item }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("移除") { removingItem = item }
+                .tint(.red)
             Button("导出") { exportItem(item) }
         }
     }

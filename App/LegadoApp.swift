@@ -19,15 +19,16 @@ struct LegadoApp: App {
         AppDiagnostics.shared.start()
         SourceWebViewExecutorRegistry.shared.register(WKSourceWebViewExecutor())
         let demo = ProcessInfo.processInfo.arguments.contains("-uiDemo")
-        _sourceLibrary = StateObject(wrappedValue: demo
-            ? SourceLibraryModel.demo(sources: DemoContent.sources)
-            : SourceLibraryModel.live())
-        _bookLibrary = StateObject(wrappedValue: demo
-            ? BookLibraryModel.demo(books: DemoContent.books)
-            : BookLibraryModel.live())
-        _replaceRuleLibrary = StateObject(wrappedValue: demo
-            ? ReplaceRuleLibraryModel.demo()
-            : ReplaceRuleLibraryModel.live())
+        let source = demo ? SourceLibraryModel.demo(sources: DemoContent.sources) : SourceLibraryModel.live()
+        let books = demo ? BookLibraryModel.demo(books: DemoContent.books) : BookLibraryModel.live()
+        let rules = demo ? ReplaceRuleLibraryModel.demo() : ReplaceRuleLibraryModel.live()
+        _sourceLibrary = StateObject(wrappedValue: source)
+        _bookLibrary = StateObject(wrappedValue: books)
+        _replaceRuleLibrary = StateObject(wrappedValue: rules)
+        // 侧边栏浮层窗口不在主视图树里，需要共享这些应用级模型实例。
+        AppSidebarEnvironment.shared.library = books
+        AppSidebarEnvironment.shared.sourceLibrary = source
+        AppSidebarEnvironment.shared.replaceRules = rules
         _readingActivity = StateObject(wrappedValue: demo
             ? ReadingActivityModel.demo(bookmarks: DemoContent.bookmarks, records: DemoContent.readRecords)
             : ReadingActivityModel.live())

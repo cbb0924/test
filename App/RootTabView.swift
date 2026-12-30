@@ -73,7 +73,10 @@ struct RootTabView: View {
             let module = AppModule(rawValue: newValue) ?? .reader
             AppModuleCoordinator.didActivateStoredModule(module)
         }
-        .overlay { AppSidebarHost() }
+        .background {
+            SidebarOverlayInstallerView()
+                .frame(width: 0, height: 0)
+        }
     }
 
     private var readerTabView: some View {

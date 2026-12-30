@@ -628,6 +628,156 @@ enum SidebarAnchorSide: String {
     case right
 }
 
+/// 应用级模型注册表：侧边栏挂在独立浮层窗口里，需要手动注入主界面使用的模型实例。
+@MainActor
+final class AppSidebarEnvironment {
+    static let shared = AppSidebarEnvironment()
+    weak var library: BookLibraryModel?
+    weak var sourceLibrary: SourceLibraryModel?
+    weak var replaceRules: ReplaceRuleLibraryModel?
+    private init() {}
+}
+
+/// 侧边栏浮层窗口的触控命中区域：只有把手和展开的面板接收触摸，其余位置穿透给主窗口。
+@MainActor
+final class SidebarHitRegions {
+    static let shared = SidebarHitRegions()
+    var rects: [CGRect] = []
+    private init() {}
+}
+
+/// 侧边栏「返回上一级」：优先让最上层页面里的导航栈回退，否则关闭最上层的模态页面。
+@MainActor
+enum SidebarNavigationBack {
+    static func goBack() {
+        guard let window = mainWindow(), let root = window.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        if let nav = poppableNavigation(in: top), let stack = nav.viewIfLoaded, stack.window != nil,
+           nav.viewControllers.count > 1 {
+            nav.popViewController(animated: true)
+            return
+        }
+        if top !== root {
+            top.dismiss(animated: true)
+            return
+        }
+        if let nav = poppableNavigation(in: root), let stack = nav.viewIfLoaded, stack.window != nil,
+           nav.viewControllers.count > 1 {
+            nav.popViewController(animated: true)
+        }
+    }
+
+    private static func mainWindow() -> UIWindow? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .filter { !($0 is SidebarOverlayWindow) }
+        return windows.first(where: \.isKeyWindow)
+            ?? windows.first(where: { $0.windowLevel == .normal })
+            ?? windows.first
+    }
+
+    private static func poppableNavigation(in controller: UIViewController) -> UINavigationController? {
+        if let nav = controller as? UINavigationController, nav.viewControllers.count > 1 { return nav }
+        if let nav = controller.navigationController, nav.viewControllers.count > 1 { return nav }
+        for child in controller.children {
+            if let found = poppableNavigation(in: child) { return found }
+        }
+        return nil
+    }
+}
+
+/// 独立浮层窗口：让侧边栏能显示在全屏阅读、音乐、视频等模态页面之上；除把手和面板外不拦截触摸。
+final class SidebarOverlayWindow: UIWindow {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let root = rootViewController, root.presentedViewController != nil {
+            return super.hitTest(point, with: event)
+        }
+        guard SidebarHitRegions.shared.rects.contains(where: { $0.contains(point) }) else { return nil }
+        return super.hitTest(point, with: event)
+    }
+}
+
+@MainActor
+final class SidebarOverlayInstaller {
+    static let shared = SidebarOverlayInstaller()
+    private var window: SidebarOverlayWindow?
+    private var hosted: UIViewController?
+
+    func install(in scene: UIWindowScene) {
+        if let window, window.windowScene === scene { return }
+        let controller = UIHostingController(rootView: SidebarOverlayRootView())
+        controller.view.backgroundColor = .clear
+        controller.view.isOpaque = false
+        let overlay = SidebarOverlayWindow(windowScene: scene)
+        overlay.backgroundColor = .clear
+        overlay.isOpaque = false
+        overlay.rootViewController = controller
+        overlay.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
+        overlay.isHidden = false
+        window = overlay
+        hosted = controller
+    }
+}
+
+private struct SidebarOverlayRootView: View {
+    @AppStorage("themeMode") private var themeMode = "0"
+
+    private var preferredScheme: ColorScheme? {
+        switch themeMode {
+        case "2": .dark
+        case "1", "3": .light
+        default: nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let library = AppSidebarEnvironment.shared.library,
+               let sourceLibrary = AppSidebarEnvironment.shared.sourceLibrary,
+               let replaceRules = AppSidebarEnvironment.shared.replaceRules {
+                AppSidebarHost()
+                    .environmentObject(library)
+                    .environmentObject(sourceLibrary)
+                    .environmentObject(replaceRules)
+            } else {
+                Color.clear
+            }
+        }
+        .preferredColorScheme(preferredScheme)
+    }
+}
+
+/// 在根视图出现时安装全局侧边栏浮层窗口。
+struct SidebarOverlayInstallerView: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> InstallerController { InstallerController() }
+
+    func updateUIViewController(_ uiViewController: InstallerController, context: Context) {}
+
+    final class InstallerController: UIViewController {
+        private var installed = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            install()
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            install()
+        }
+
+        private func install() {
+            guard !installed, let scene = view.window?.windowScene else { return }
+            installed = true
+            SidebarOverlayInstaller.shared.install(in: scene)
+        }
+    }
+}
+
 /// 实时采样网速、CPU 与内存；只在侧边面板展开期间运行，面板关闭即停止采样。
 @MainActor
 final class SidebarMetricsModel: ObservableObject {
@@ -778,7 +928,6 @@ struct AppSidebarHost: View {
     @EnvironmentObject private var replaceRules: ReplaceRuleLibraryModel
     @ObservedObject private var mediaHub = BackgroundMediaHub.shared
     @ObservedObject private var listening = ListeningSessionManager.shared
-    @ObservedObject private var readerVisibility = ReaderVisibilityState.shared
     @AppStorage(SidebarPreferences.enabledKey) private var enabled = true
     @AppStorage(SidebarPreferences.sideKey) private var sideRaw = SidebarAnchorSide.left.rawValue
     @AppStorage(SidebarPreferences.verticalKey) private var vertical = SidebarPreferences.defaultVertical
@@ -814,15 +963,27 @@ struct AppSidebarHost: View {
                              max(top + panelHeight / 2 - 16, bottom - panelHeight / 2 + 16))
             let panelX = side == .left ? 8 + panelWidth / 2 : size.width - 8 - panelWidth / 2
             let edge: Edge = side == .left ? .leading : .trailing
+            let globalFrame = proxy.frame(in: .global)
+            let handleRegion = CGRect(x: globalFrame.minX + clampedX - handleWidth / 2 - 8,
+                                      y: globalFrame.minY + clampedY - handleHeight / 2 - 8,
+                                      width: handleWidth + 16, height: handleHeight + 16)
+            let panelRegion = CGRect(x: globalFrame.minX + panelX - panelWidth / 2,
+                                     y: globalFrame.minY + panelY - panelHeight / 2,
+                                     width: panelWidth, height: panelHeight)
+            let regionKey = "\(enabled)-\(isOpen)-\(Int(clampedX))-\(Int(clampedY))-\(Int(panelX))-\(Int(panelY))-\(Int(globalFrame.minX))-\(Int(globalFrame.minY))-\(Int(panelWidth))-\(Int(panelHeight))"
 
             ZStack {
-                if enabled, !readerVisibility.isReaderVisible {
+                if enabled {
                     if isOpen {
                         AppSidebarPanel(
                             module: module,
                             side: side,
                             metrics: metrics,
                             onClose: { withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { isOpen = false } },
+                            onBack: {
+                                withAnimation(.easeOut(duration: 0.18)) { isOpen = false }
+                                SidebarNavigationBack.goBack()
+                            },
                             onOpenAudio: {
                                 withAnimation(.easeOut(duration: 0.18)) { isOpen = false }
                                 BackgroundMediaHub.shared.requestReopenAudio()
@@ -851,10 +1012,15 @@ struct AppSidebarHost: View {
                     .accessibilityIdentifier("sidebar.handle")
                 }
             }
+            .onAppear {
+                SidebarHitRegions.shared.rects = enabled ? [handleRegion] + (isOpen ? [panelRegion] : []) : []
+            }
+            .onChange(of: regionKey) { _ in
+                SidebarHitRegions.shared.rects = enabled ? [handleRegion] + (isOpen ? [panelRegion] : []) : []
+            }
         }
         .onChange(of: activeModuleRaw) { _ in isOpen = false }
         .onChange(of: enabled) { value in if !value { isOpen = false } }
-        .onChange(of: readerVisibility.isReaderVisible) { visible in if visible { isOpen = false } }
         .sheet(isPresented: $showsSettings) {
             ReadingNavigationStack { SidebarSettingsView() }
         }
@@ -953,6 +1119,7 @@ private struct AppSidebarPanel: View {
     let side: SidebarAnchorSide
     @ObservedObject var metrics: SidebarMetricsModel
     let onClose: () -> Void
+    let onBack: () -> Void
     let onOpenAudio: () -> Void
     let onOpenSpeech: () -> Void
     let onOpenSettings: () -> Void
@@ -968,28 +1135,53 @@ private struct AppSidebarPanel: View {
     @AppStorage(SidebarPreferences.showMediaKey) private var showMedia = true
 
     private var hasMetrics: Bool { showNetwork || showCPU || showMemory }
+    private var leadingPadding: CGFloat { side == .left ? 30 : 14 }
+    private var trailingPadding: CGFloat { side == .left ? 14 : 30 }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
-                header
-                if hasMetrics {
-                    metricsSection
+        VStack(spacing: 0) {
+            // 顶部：模块名称与关闭按钮固定不滚动
+            header
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+            Divider()
+                .opacity(0.35)
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+            // 中间：实时状态、当前模块、媒体快捷控制可滚动
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if hasMetrics {
+                        metricsSection
+                    }
+                    moduleSection
+                    if module == .reader, showMedia {
+                        SidebarMediaSection(
+                            mediaHub: mediaHub,
+                            listening: listening,
+                            onOpenAudio: onOpenAudio,
+                            onOpenSpeech: onOpenSpeech
+                        )
+                    }
                 }
-                moduleSection
-                if module == .reader, showMedia {
-                    SidebarMediaSection(
-                        mediaHub: mediaHub,
-                        listening: listening,
-                        onOpenAudio: onOpenAudio,
-                        onOpenSpeech: onOpenSpeech
-                    )
-                }
-                footer
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.leading, side == .left ? 30 : 14)
-            .padding(.trailing, side == .left ? 14 : 30)
-            .padding(.vertical, 14)
+            .frame(maxHeight: .infinity)
+            Divider()
+                .opacity(0.35)
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+            // 底部：返回上一级、侧边栏设置与收起固定不滚动
+            footer
+                .padding(.leading, leadingPadding)
+                .padding(.trailing, trailingPadding)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
         }
         .background {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -1138,23 +1330,40 @@ private struct AppSidebarPanel: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Button(action: onOpenSettings) {
-                Label("侧边栏设置", systemImage: "slider.horizontal.3")
+        HStack(spacing: 6) {
+            Button(action: onBack) {
+                Label("返回", systemImage: "chevron.left")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(ReadingTheme.accent)
                     .frame(maxWidth: .infinity, minHeight: 34)
                     .background(ReadingTheme.accentSoft, in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("返回上一级")
+            Button(action: onOpenSettings) {
+                Label("设置", systemImage: "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(ReadingTheme.accent)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(ReadingTheme.accentSoft, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("侧边栏设置")
             Button(action: onClose) {
                 Text("收起")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 58).frame(minHeight: 34)
-                    .background(ReadingTheme.ink.opacity(0.06), in: Capsule())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(ReadingTheme.onAccent)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(ReadingTheme.accentFill, in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("收起侧边栏")
         }
     }
 

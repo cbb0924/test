@@ -279,41 +279,29 @@ struct PlayerMoreSheet: View {
                     .accessibilityIdentifier("player.more.airPlay")
             }
 
-            aspectModeCard
-
-            // Quality Grouped Card
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Text("清晰度")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
-                    Spacer()
-                    Text(currentQualityHint)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-                if !session.offlineOnly {
-                    HStack(spacing: 4) {
-                        ForEach(qualityOrder, id: \.self) { quality in
-                            let selected = session.downloadedDefinition == nil && PlaybackQuality.normalize(model.playbackQuality) == quality
-                            Button {
-                                session.setQuality(quality)
-                            } label: {
-                                qualityOptionLabel(quality, selected: selected)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("player.more.quality.\(quality.isEmpty ? "auto" : quality)")
-                        }
-                    }
-                    .padding(4)
-                    .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+            AspectCardView(
+                isPortrait: isPortrait,
+                current: model.playerAspectModes[landscape: !isPortrait],
+                accent: accent,
+                accentDeep: accentDeep
+            ) { mode in
+                if model.playerAspectModes[landscape: !isPortrait] != mode {
+                    model.playerAspectModes[landscape: !isPortrait] = mode
                 }
             }
-            .padding(12)
-            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
+
+            // Quality Grouped Card
+            QualityCardView(
+                hint: currentQualityHint,
+                offlineOnly: session.offlineOnly,
+                options: qualityOrder,
+                selectedQuality: model.playbackQuality,
+                downloadedDefinition: session.downloadedDefinition,
+                accent: accent,
+                accentDeep: accentDeep,
+                shortLabel: { qualityShortLabel($0) },
+                onSelect: { session.setQuality($0) }
+            )
 
             VStack(alignment: .leading, spacing: 8) {
                 PlaybackSpeedControls(speed: model.speed, accent: accent, identifier: "player.more.speed",
@@ -329,73 +317,10 @@ struct PlayerMoreSheet: View {
         }
     }
 
-    private var aspectModeCard: some View {
-        let current = model.playerAspectModes[landscape: !isPortrait]
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Text(isPortrait ? "竖屏画面比例" : "横屏画面比例")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                Spacer(minLength: 0)
-                Text(current.hint)
-                    .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .multilineTextAlignment(.trailing)
-            }
-            HStack(spacing: 4) {
-                ForEach(PlayerAspectMode.allCases, id: \.self) { mode in
-                    let selected = current == mode
-                    Button {
-                        if !selected { model.playerAspectModes[landscape: !isPortrait] = mode }
-                    } label: {
-                        aspectOptionLabel(mode, selected: selected)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("player.more.aspect.\(mode.rawValue)")
-                }
-            }
-            .padding(4)
-            .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
-        }
-        .padding(12)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
-    }
-
     private var headerSummary: String {
         let base = "\(session.qualityLabel) · \(PlaybackSpeed.label(model.speed))"
         if sleepTimer.isActive { return "\(base) · 定时" }
         return base
-    }
-
-    private func qualityOptionLabel(_ quality: String, selected: Bool) -> some View {
-        let foreground: Color = selected ? .white : Color.white.opacity(0.72)
-        let weight: Font.Weight = selected ? .semibold : .regular
-        let fill = segmentedFill(selected: selected)
-        let shape = RoundedRectangle(cornerRadius: 9)
-        return Text(qualityShortLabel(quality))
-            .font(.caption.weight(weight))
-            .foregroundStyle(foreground)
-            .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(fill, in: shape)
-    }
-
-    private func aspectOptionLabel(_ mode: PlayerAspectMode, selected: Bool) -> some View {
-        let foreground: Color = selected ? .white : Color.white.opacity(0.72)
-        let weight: Font.Weight = selected ? .semibold : .regular
-        let fill = segmentedFill(selected: selected)
-        let shape = RoundedRectangle(cornerRadius: 9)
-        return Text(mode.label)
-            .font(.caption.weight(weight))
-            .foregroundStyle(foreground)
-            .lineLimit(2)
-            .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .background(fill, in: shape)
-            .contentShape(Rectangle())
     }
 
     private func segmentedFill(selected: Bool) -> AnyShapeStyle {
@@ -784,4 +709,171 @@ private struct AirPlayPicker: UIViewRepresentable {
         return picker
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+private struct SegmentedOptionBackground: View {
+    let selected: Bool
+    let accent: Color
+    let accentDeep: Color
+
+    var body: some View {
+        ZStack {
+            if selected {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(LinearGradient(colors: [accent, accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
+            } else {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.clear)
+            }
+        }
+    }
+}
+
+private struct QualityOptionView: View {
+    let title: String
+    let selected: Bool
+    let accent: Color
+    let accentDeep: Color
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background {
+                    SegmentedOptionBackground(selected: selected, accent: accent, accentDeep: accentDeep)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct AspectOptionView: View {
+    let title: String
+    let selected: Bool
+    let accent: Color
+    let accentDeep: Color
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.72))
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background {
+                    SegmentedOptionBackground(selected: selected, accent: accent, accentDeep: accentDeep)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct QualityCardView: View {
+    let hint: String
+    let offlineOnly: Bool
+    let options: [String]
+    let selectedQuality: String
+    let downloadedDefinition: String?
+    let accent: Color
+    let accentDeep: Color
+    let shortLabel: (String) -> String
+    let onSelect: (String) -> Void
+
+    private var normalizedQuality: String {
+        PlaybackQuality.normalize(selectedQuality)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("清晰度")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Spacer()
+                Text(hint)
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.5))
+            }
+            if !offlineOnly {
+                HStack(spacing: 4) {
+                    ForEach(options, id: \.self) { quality in
+                        QualityOptionView(
+                            title: shortLabel(quality),
+                            selected: downloadedDefinition == nil && normalizedQuality == quality,
+                            accent: accent,
+                            accentDeep: accentDeep,
+                            identifier: "player.more.quality." + (quality.isEmpty ? "auto" : quality)
+                        ) {
+                            onSelect(quality)
+                        }
+                    }
+                }
+                .padding(4)
+                .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
+    }
+}
+
+private struct AspectCardView: View {
+    let isPortrait: Bool
+    let current: PlayerAspectMode
+    let accent: Color
+    let accentDeep: Color
+    let onSelect: (PlayerAspectMode) -> Void
+
+    private var title: String {
+        isPortrait ? "竖屏画面比例" : "横屏画面比例"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Spacer(minLength: 0)
+                Text(current.hint)
+                    .font(.caption2)
+                    .foregroundStyle(Color.white.opacity(0.6))
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack(spacing: 4) {
+                ForEach(PlayerAspectMode.allCases, id: \.self) { mode in
+                    AspectOptionView(
+                        title: mode.label,
+                        selected: current == mode,
+                        accent: accent,
+                        accentDeep: accentDeep,
+                        identifier: "player.more.aspect." + mode.rawValue
+                    ) {
+                        onSelect(mode)
+                    }
+                }
+            }
+            .padding(4)
+            .background(Color.black.opacity(0.34), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.06), lineWidth: 1))
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.07), lineWidth: 1))
+    }
 }

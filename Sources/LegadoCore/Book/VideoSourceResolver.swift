@@ -222,6 +222,50 @@ public struct VideoSourceResolver: Sendable {
         return ResolvedVideoStream(url: preparedURL, headers: preparedHeaders, posterURL: poster)
     }
 
+    /// 从播放页脚本中的 `player_aaaa` 配置提取当前集直链，兼容只调用 `startBrowserAwait` 的旧式视频书源。
+    public static func extractEmbeddedPlaybackURL(fromHTML html: String) -> String? {
+        guard !html.isEmpty else { return nil }
+        let fullRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        if let regex = try? NSRegularExpression(pattern: #"player_aaaa\s*=\s*(\{[\s\S]*?\})\s*;?\s*</script>"#),
+           let match = regex.firstMatch(in: html, range: fullRange),
+           let jsonRange = Range(match.range(at: 1), in: html),
+           let object = jsonObject(from: String(html[jsonRange])) {
+            for key in ["url", "playUrl", "videoUrl", "video_url", "m3u8"] {
+                if let value = object[key] as? String, let url = normalizedEmbeddedURL(value) {
+                    return url
+                }
+            }
+        }
+        if let regex = try? NSRegularExpression(pattern: #""(?:url|playUrl|videoUrl|video_url)"\s*:\s*"((?:https?:)?\\?/\\?/[^"]+?(?:\.m3u8|\.mp4|\.flv)(?:\?[^"]*)?)""#),
+           let match = regex.firstMatch(in: html, range: fullRange),
+           let valueRange = Range(match.range(at: 1), in: html) {
+            let value = String(html[valueRange]).replacingOccurrences(of: #"\/"#, with: "/")
+            return normalizedEmbeddedURL(value)
+        }
+        return nil
+    }
+
+    /// 判断规则结果是否已经是可直接播放的媒体地址，避免覆盖书源自己解析出的有效地址。
+    public static func looksLikePlayableContent(_ content: String) -> Bool {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: \.isNewline), !text.hasPrefix("<") else { return false }
+        if text.hasPrefix("{") { return true }
+        let lower = text.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return false }
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".flv")
+            || lower.contains(".mpd") || lower.contains("m3u8")
+    }
+
+    private static func normalizedEmbeddedURL(_ value: String) -> String? {
+        var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("//") { text = "https:" + text }
+        guard !text.contains(where: \.isNewline),
+              let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else { return nil }
+        return text
+    }
+
     private static func headers(fromJSON tail: String) -> [String: String] {
         guard let object = jsonObject(from: tail) else { return [:] }
         return headers(fromJSONValue: object)

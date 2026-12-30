@@ -196,6 +196,46 @@ public struct AudioBookSourceResolver: Sendable {
         return requests
     }
 
+    /// 从音乐播放页提取 Base64 或 `<audio>` 标签中的直链，兼容书源规则变量名变更。
+    public static func extractEmbeddedAudioURL(fromHTML html: String) -> String? {
+        guard !html.isEmpty else { return nil }
+        let fullRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        let patterns = [
+            #"(?i)(?:const|let|var)\s+(?:encodedUrl|code|audioUrl)\s*=\s*["']([A-Za-z0-9+/=_\-\s]{16,})["']"#,
+            #"(?i)(?:encodedUrl|audioUrl)\s*:\s*["']([A-Za-z0-9+/=_\-\s]{16,})["']"#
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: html, range: fullRange),
+                  let valueRange = Range(match.range(at: 1), in: html) else { continue }
+            let cleaned = String(html[valueRange]).filter { !$0.isWhitespace }
+            if let decoded = decodeBase64URL(cleaned) { return decoded }
+        }
+        let markup = extractAudioMarkup(html)
+        if markup != html {
+            return markup.split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { $0.lowercased().hasPrefix("http://") || $0.lowercased().hasPrefix("https://") }
+        }
+        return nil
+    }
+
+    private static func decodeBase64URL(_ value: String) -> String? {
+        var normalized = value
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while normalized.count % 4 != 0 { normalized += "=" }
+        guard let data = Data(base64Encoded: normalized),
+              let decoded = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !decoded.contains(where: \.isNewline) else { return nil }
+        var text = decoded
+        if text.hasPrefix("//") { text = "https:" + text }
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else { return nil }
+        return text
+    }
+
     static func extractAudioMarkup(_ content: String) -> String {
         guard content.contains("<"),
               content.range(of: #"(?i)<(?:audio|source)\b"#, options: .regularExpression) != nil,

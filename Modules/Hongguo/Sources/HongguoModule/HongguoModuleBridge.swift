@@ -69,7 +69,6 @@ enum HongguoModuleRuntime {
         LibraryStore.shared.flush()
         AccountService.shared.deactivateForModule()
         LocalReservations.shared.deactivateForModule()
-        UpdateService.shared.cancel()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         InterfaceOrientationLock.lock(InterfaceOrientationLock.free, rotate: false)
         if let originalURLCache {

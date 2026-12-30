@@ -7,7 +7,6 @@ struct MyView: View {
     @Environment(\.hongguoShowModuleSwitcher) private var showModuleSwitcher
     @ObservedObject private var account = AccountService.shared
     @ObservedObject private var localReservations = LocalReservations.shared
-    @ObservedObject private var updates = UpdateService.shared
 
     private var visibleHistory: [LibraryEntry] {
         library.visibleHistory(owner: account.historyOwner, cloud: account.history)
@@ -296,7 +295,7 @@ struct MyView: View {
                     title: "关于软件",
                     subtitle: aboutSubtitle,
                     symbol: "info.circle",
-                    showDot: updates.hasPendingUpdate
+                    showDot: false
                 ) {
                     aboutTrailingBadge
                 }
@@ -308,48 +307,14 @@ struct MyView: View {
     }
 
     private var aboutSubtitle: String {
-        if updates.phase == .downloading {
-            let pct = Int((min(max(updates.progress, 0), 1) * 100).rounded())
-            return "正在下载更新包 \(pct)%"
-        }
-        if updates.phase == .ready, let manifest = updates.manifest {
-            return "v\(manifest.version) 已校验就绪 · 点此导出"
-        }
-        if updates.hasPendingUpdate, let manifest = updates.manifest {
-            return "发现新版本 v\(manifest.version) · 版本与许可"
-        }
-        return "有个果 v\(appShortVersion) · 检查更新"
+        "有个果 v\(appShortVersion) · 开源与许可"
     }
 
     @ViewBuilder
     private var aboutTrailingBadge: some View {
-        if updates.phase == .downloading {
-            let pct = Int((min(max(updates.progress, 0), 1) * 100).rounded())
-            Text("下载 \(pct)%")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(model.appearance.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(model.appearance.soft, in: Capsule())
-        } else if updates.phase == .ready {
-            Text("待导出")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.green)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.green.opacity(0.14), in: Capsule())
-        } else if updates.hasPendingUpdate, let manifest = updates.manifest {
-            Text("新版 \(manifest.version)")
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(model.appearance.accent)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(model.appearance.soft, in: Capsule())
-        } else {
-            Text("v\(appShortVersion)")
-                .font(.caption)
-                .foregroundStyle(model.appearance.muted)
-        }
+        Text("v\(appShortVersion)")
+            .font(.caption)
+            .foregroundStyle(model.appearance.muted)
     }
 
     private func menuRow<Trailing: View>(
@@ -494,36 +459,9 @@ private struct ContinueWatchingSurface: View {
     }
 }
 
-/// 关于软件：品牌版本卡 + 检查更新与全能签源 / 启动查新 / 更新线路 + 开源许可。
+/// 关于软件：品牌版本卡与开源许可信息。
 struct AboutView: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject private var updates = UpdateService.shared
-
-    private var updateSubtitle: String {
-        switch updates.phase {
-        case .checking:
-            return "正在检查新版本…"
-        case .downloading:
-            let pct = Int((min(max(updates.progress, 0), 1) * 100).rounded())
-            return "正在下载并校验更新包 \(pct)%"
-        case .ready:
-            if let manifest = updates.manifest {
-                return "v\(manifest.version) 已校验就绪，点此导出到全能签"
-            }
-            return "安装包已校验就绪，点此导出"
-        case .available:
-            if let manifest = updates.manifest {
-                return "发现新版 v\(manifest.version)，点此查看与下载"
-            }
-            return "发现新版本"
-        case .current:
-            return "当前已是最新版本"
-        case .unsupported, .failed:
-            return updates.message
-        case .idle:
-            return "检查新版本与全能签软件源"
-        }
-    }
 
     var body: some View {
         Form {
@@ -544,79 +482,6 @@ struct AboutView: View {
                     }
                 }
                 .padding(.vertical, 6)
-            }
-
-            Section {
-                NavigationLink {
-                    UpdateView()
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.down.app.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(model.appearance.accent.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .accessibilityHidden(true)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("检查更新与全能签源")
-                                .font(.body.weight(.medium))
-                            Text(updateSubtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-
-                        Spacer(minLength: 6)
-
-                        if updates.phase == .checking {
-                            ProgressView().controlSize(.small)
-                        } else if updates.phase == .downloading {
-                            let pct = Int((min(max(updates.progress, 0), 1) * 100).rounded())
-                            Text("\(pct)%")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(model.appearance.accent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(model.appearance.soft, in: Capsule())
-                        } else if updates.phase == .ready {
-                            Text("导出")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.green, in: Capsule())
-                        } else if updates.hasPendingUpdate {
-                            Text("NEW")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(model.appearance.accent, in: Capsule())
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                .accessibilityIdentifier("about.updates")
-
-                Toggle("启动时检查更新", isOn: $updates.checksOnLaunch)
-                    .accessibilityIdentifier("about.launchCheck")
-
-                Toggle("参与 Beta 版本更新", isOn: $updates.includeBeta)
-                    .disabled(updates.busy)
-                    .accessibilityIdentifier("about.betaUpdates")
-
-                Picker("更新线路", selection: $updates.route) {
-                    ForEach(UpdateRoute.allCases) { route in
-                        Text(route.title).tag(route)
-                    }
-                }
-                .disabled(updates.busy)
-                .accessibilityIdentifier("about.route")
-            } header: {
-                Text("版本更新")
-            } footer: {
-                Text("开启后每次启动静默检查新版本；自动线路依次尝试官方 GitHub、gh-proxy、ghfast 和 gh.monlor。")
             }
 
             Section {

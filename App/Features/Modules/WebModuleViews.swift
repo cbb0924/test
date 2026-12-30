@@ -4,7 +4,7 @@ import WebKit
 
 /// Owns one `WKWebView` and publishes its navigator state for the browser bar.
 @MainActor
-final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let webView: WKWebView
     @Published private(set) var canGoBack = false
     @Published private(set) var canGoForward = false
@@ -13,14 +13,18 @@ final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDeleg
     @Published private(set) var pageTitle = ""
     @Published private(set) var currentURL: URL?
     @Published private(set) var loadError: String?
+    @Published private(set) var downloadStatus: String?
     private var observations: [NSKeyValueObservation] = []
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var statusTask: Task<Void, Never>?
 
     init(url: URL) {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.allowsBackForwardNavigationGestures = true
+        // 右滑手势优先用于退出网页返回上一层，网页前进/后退使用底部按钮。
+        webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = true
         self.webView = webView
         self.currentURL = url
@@ -97,6 +101,112 @@ final class WebModuleBrowserModel: NSObject, ObservableObject, WKNavigationDeleg
         }
         return nil
     }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        let response = navigationResponse.response
+        let mime = response.mimeType?.lowercased() ?? ""
+        let disposition = (response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        let downloadExtensions: Set<String> = [
+            "zip", "rar", "7z", "tar", "gz", "tgz", "apk", "ipa", "dmg", "pkg",
+            "exe", "msi", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx"
+        ]
+        let ext = response.url?.pathExtension.lowercased() ?? ""
+        let shouldDownload = !navigationResponse.canShowMIMEType
+            || disposition.contains("attachment")
+            || mime == "application/octet-stream"
+            || mime == "application/zip"
+            || mime == "application/x-zip-compressed"
+            || downloadExtensions.contains(ext)
+        decisionHandler(shouldDownload ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WebModuleDownloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let filename = Self.sanitizedFilename(suggestedFilename)
+            let destination = directory.appendingPathComponent(filename)
+            downloadDestinations[ObjectIdentifier(download)] = destination
+            showDownloadStatus("正在下载 \(filename)…", autoClear: false)
+            completionHandler(destination)
+        } catch {
+            showDownloadStatus("下载失败：无法创建保存目录")
+            completionHandler(nil)
+        }
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let destination = downloadDestinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        showDownloadStatus("下载完成：\(destination.lastPathComponent)")
+        presentExport(for: destination)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        downloadDestinations.removeValue(forKey: ObjectIdentifier(download))
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled {
+            downloadStatus = nil
+            return
+        }
+        showDownloadStatus("下载失败：\(error.localizedDescription)")
+    }
+
+    func clearDownloadStatus() {
+        statusTask?.cancel()
+        statusTask = nil
+        downloadStatus = nil
+    }
+
+    private func showDownloadStatus(_ text: String, autoClear: Bool = true) {
+        statusTask?.cancel()
+        statusTask = nil
+        downloadStatus = text
+        guard autoClear else { return }
+        statusTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.downloadStatus = nil
+        }
+    }
+
+    private func presentExport(for fileURL: URL) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        guard let root = (windows.first(where: { $0.isKeyWindow }) ?? windows.first)?.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+        top.present(picker, animated: true)
+    }
+
+    private static func sanitizedFilename(_ suggested: String) -> String {
+        let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        let cleaned = suggested.components(separatedBy: illegal).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? "download" : cleaned
+    }
 }
 
 private struct WebModuleWebView: UIViewRepresentable {
@@ -109,19 +219,17 @@ private struct WebModuleWebView: UIViewRepresentable {
 /// In-app mobile browser with back/forward/reload/open-in-Safari controls.
 struct WebModuleBrowserView: View {
     @StateObject private var model: WebModuleBrowserModel
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    private let titleFallback: String
 
     init(url: URL, title: String = "") {
         _model = StateObject(wrappedValue: WebModuleBrowserModel(url: url))
-        titleFallback = title
     }
 
     var body: some View {
         ZStack(alignment: .top) {
             Color(uiColor: .systemBackground).ignoresSafeArea()
             WebModuleWebView(model: model)
-                .ignoresSafeArea(edges: .bottom)
             if model.isLoading {
                 ProgressView(value: max(min(model.progress, 1), 0.02))
                     .progressViewStyle(.linear)
@@ -151,38 +259,82 @@ struct WebModuleBrowserView: View {
                 }
                 .padding(24)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(.top, 90)
+                .padding(.top, 48)
                 .padding(.horizontal, 24)
             }
-        }
-        .navigationTitle(model.pageTitle.isEmpty ? titleFallback : model.pageTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { model.goBack() } label: { Image(systemName: "chevron.backward") }
-                    .disabled(!model.canGoBack)
-                    .accessibilityLabel("后退")
-                Button { model.goForward() } label: { Image(systemName: "chevron.forward") }
-                    .disabled(!model.canGoForward)
-                    .accessibilityLabel("前进")
-                Spacer()
-                Button {
-                    if model.isLoading { model.stop() } else { model.reload() }
-                } label: {
-                    Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
-                }
-                .accessibilityLabel(model.isLoading ? "停止加载" : "刷新")
-                Spacer()
-                Button {
-                    if let url = model.currentURL { openURL(url) }
-                } label: {
-                    Image(systemName: "safari")
-                }
-                .disabled(model.currentURL == nil)
-                .accessibilityLabel("在 Safari 打开")
+            if let status = model.downloadStatus {
+                Text(status)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
             }
         }
+        .animation(.easeOut(duration: 0.2), value: model.downloadStatus)
+        .navigationBarHidden(true)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            browserBottomBar
+        }
+        .background(ReaderInteractivePopEnabler())
         .onAppear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            model.stop()
+            model.clearDownloadStatus()
+        }
+    }
+
+    private var browserBottomBar: some View {
+        HStack(spacing: 4) {
+            browserButton(systemName: "chevron.backward", label: "后退", disabled: !model.canGoBack) {
+                model.goBack()
+            }
+            browserButton(systemName: "chevron.forward", label: "前进", disabled: !model.canGoForward) {
+                model.goForward()
+            }
+            browserButton(systemName: model.isLoading ? "xmark" : "arrow.clockwise",
+                          label: model.isLoading ? "停止加载" : "刷新") {
+                if model.isLoading { model.stop() } else { model.reload() }
+            }
+            browserButton(systemName: "house", label: "返回模块首页") {
+                dismiss()
+            }
+            browserButton(systemName: "safari", label: "在 Safari 打开", disabled: model.currentURL == nil) {
+                if let url = model.currentURL { openURL(url) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+    }
+
+    private func browserButton(systemName: String, label: String, disabled: Bool = false,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(ReadingTheme.accent)
+                .frame(width: 42, height: 42)
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
+        .accessibilityLabel(label)
     }
 }
 

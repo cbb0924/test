@@ -3,7 +3,7 @@ import SwiftUI
 
 typealias ThemeSettingsView = AppearanceSettingsView
 
-/// Bridges `CacheStorage` to iOS playback, image (`URLCache`) and unsigned-IPA update caches.
+/// Bridges `CacheStorage` to iOS playback and image (`URLCache`) caches.
 enum AppCacheStorage {
     /// Empty SQLite `Cache.db` metadata overhead observed right after `URLCache.shared.removeAllCachedResponses()`.
     private static var emptyImageCacheFloor: Int64 = 0
@@ -25,40 +25,27 @@ enum AppCacheStorage {
     static func measure() async -> CacheSnapshot {
         await CacheStorage.measure(
             measureMedia: { await MediaPreparer.shared.cacheSize() },
-            measureImage: { currentImageBytes() },
-            updatesDirectory: UpdateService.cacheDirectory
+            measureImage: { currentImageBytes() }
         )
     }
 
-    static func clear(_ category: CacheCategory, allowUpdatesCleanup: Bool) async throws -> CacheSnapshot {
-        let snapshot = try await CacheStorage.clear(
+    static func clear(_ category: CacheCategory) async throws -> CacheSnapshot {
+        try await CacheStorage.clear(
             category,
-            allowUpdatesCleanup: allowUpdatesCleanup,
             clearMedia: { try await MediaPreparer.shared.clearCache() },
             clearImage: { await clearImageCache() },
-            updatesDirectory: UpdateService.cacheDirectory,
             measureMedia: { await MediaPreparer.shared.cacheSize() },
             measureImage: { currentImageBytes() }
         )
-        if category == .updates && allowUpdatesCleanup {
-            await MainActor.run { UpdateService.shared.discardFile() }
-        }
-        return snapshot
     }
 
-    static func clearAll(allowUpdatesCleanup: Bool) async throws -> CacheSnapshot {
-        let snapshot = try await CacheStorage.clearAll(
-            allowUpdatesCleanup: allowUpdatesCleanup,
+    static func clearAll() async throws -> CacheSnapshot {
+        try await CacheStorage.clearAll(
             clearMedia: { try await MediaPreparer.shared.clearCache() },
             clearImage: { await clearImageCache() },
-            updatesDirectory: UpdateService.cacheDirectory,
             measureMedia: { await MediaPreparer.shared.cacheSize() },
             measureImage: { currentImageBytes() }
         )
-        if allowUpdatesCleanup {
-            await MainActor.run { UpdateService.shared.discardFile() }
-        }
-        return snapshot
     }
 }
 
@@ -70,6 +57,21 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Picker("默认页签", selection: $model.defaultTab) {
+                    Text("首页").tag(0)
+                    Text("发现").tag(1)
+                    Text("片单").tag(2)
+                    Text("我的").tag(3)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.defaultTab")
+            } header: {
+                Text("进入红果时默认页签")
+            } footer: {
+                Text("下次切换或启动进入红果 App 时，会直接打开这里选择的页签。")
+            }
+
             Section {
                 NavigationLink {
                     AppearanceSettingsView()
@@ -924,20 +926,15 @@ struct AccountSettingsView: View {
     }
 }
 
-/// 存储设置：实时展示视频播放缓存 / 封面图片缓存 / 更新安装包占用，支持单项清理与一键清理全部缓存。
+/// 存储设置：实时展示视频播放缓存与封面图片缓存占用，支持单项清理与一键清理全部缓存。
 struct StorageSettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @ObservedObject private var updates = UpdateService.shared
     @State private var snapshot = CacheSnapshot()
     @State private var confirmClearStats = false
     @State private var loading = true
     @State private var clearing = false
     @State private var feedback: String?
     @State private var errorMessage: String?
-
-    private var isDownloadingUpdate: Bool {
-        updates.phase == .downloading
-    }
 
     var body: some View {
         Form {
@@ -967,7 +964,6 @@ struct StorageSettingsView: View {
                     HStack(spacing: 14) {
                         CacheLegendDot(label: "视频", size: CacheStorage.formatBytes(snapshot.mediaBytes), color: model.appearance.accent)
                         CacheLegendDot(label: "图片", size: CacheStorage.formatBytes(snapshot.imageBytes), color: .blue)
-                        CacheLegendDot(label: "安装包", size: CacheStorage.formatBytes(snapshot.updatesBytes), color: .green)
                     }
 
                     let canClearAll = !loading && !clearing && snapshot.totalBytes > 0
@@ -1031,21 +1027,10 @@ struct StorageSettingsView: View {
                 ) {
                     clearSingle(.image, label: "封面图片缓存")
                 }
-
-                CacheCategoryRow(
-                    title: "更新安装包",
-                    subtitle: isDownloadingUpdate ? "正在下载更新包，暂不可清理" : "已下载待导出或残留的 IPA",
-                    bytes: snapshot.updatesBytes,
-                    dotColor: .green,
-                    enabled: !loading && !clearing && !isDownloadingUpdate && snapshot.updatesBytes > 0,
-                    identifier: "storage.clearUpdates"
-                ) {
-                    clearSingle(.updates, label: "更新安装包")
-                }
             } header: {
                 Text("分类清理")
             } footer: {
-                Text("清理缓存仅删除临时播放、图片与安装包文件，不会移除登录状态、收藏与观看记录。")
+                Text("清理缓存仅删除临时播放与图片文件，不会移除登录状态、收藏与观看记录。")
             }
 
             Section("观看统计") {
@@ -1095,17 +1080,13 @@ struct StorageSettingsView: View {
 
     private func clearSingle(_ category: CacheCategory, label: String) {
         guard !clearing else { return }
-        if category == .updates && isDownloadingUpdate {
-            feedback = "更新包正在下载中，暂不可清理"
-            return
-        }
         let before = snapshot.bytes(for: category)
         guard before > 0 else { return }
         clearing = true
         errorMessage = nil
         Task {
             do {
-                let updated = try await AppCacheStorage.clear(category, allowUpdatesCleanup: !isDownloadingUpdate)
+                let updated = try await AppCacheStorage.clear(category)
                 let freed = max(0, before - updated.bytes(for: category))
                 snapshot = updated
                 feedback = "已清理\(label)（释放 \(CacheStorage.formatBytes(freed > 0 ? freed : before))）"
@@ -1120,17 +1101,14 @@ struct StorageSettingsView: View {
     private func clearAll() {
         guard !clearing, snapshot.totalBytes > 0 else { return }
         let before = snapshot.totalBytes
-        let allowUpdates = !isDownloadingUpdate
         clearing = true
         errorMessage = nil
         Task {
             do {
-                let updated = try await AppCacheStorage.clearAll(allowUpdatesCleanup: allowUpdates)
+                let updated = try await AppCacheStorage.clearAll()
                 let freed = max(0, before - updated.totalBytes)
                 snapshot = updated
-                feedback = allowUpdates
-                    ? "已清理全部缓存（释放 \(CacheStorage.formatBytes(freed))）"
-                    : "已清理视频与图片缓存，正在下载的更新包已跳过"
+                feedback = "已清理全部缓存（释放 \(CacheStorage.formatBytes(freed))）"
             } catch {
                 errorMessage = friendlyError(error)
                 snapshot = await AppCacheStorage.measure()
@@ -1173,7 +1151,6 @@ private struct StorageBreakdownBar: View {
         var result: [(Int64, Color)] = []
         if snapshot.mediaBytes > 0 { result.append((snapshot.mediaBytes, mediaTint)) }
         if snapshot.imageBytes > 0 { result.append((snapshot.imageBytes, .blue)) }
-        if snapshot.updatesBytes > 0 { result.append((snapshot.updatesBytes, .green)) }
         return result
     }
 

@@ -119,6 +119,8 @@ public struct ChapterContentReport: Sendable {
     public var lyric: String?
     public var diagnostics: [RuleDiagnostic]
     public var pagesVisited: Int
+    /// 正文规则实际返回的是播放页视频直链，需要切换为视频播放模式。
+    public var isVideoContent: Bool
 
     public init(
         title: String? = nil,
@@ -126,7 +128,8 @@ public struct ChapterContentReport: Sendable {
         supplementalContent: String? = nil,
         lyric: String? = nil,
         diagnostics: [RuleDiagnostic] = [],
-        pagesVisited: Int = 0
+        pagesVisited: Int = 0,
+        isVideoContent: Bool = false
     ) {
         self.title = title
         self.content = content
@@ -134,6 +137,7 @@ public struct ChapterContentReport: Sendable {
         self.lyric = lyric
         self.diagnostics = diagnostics
         self.pagesVisited = pagesVisited
+        self.isVideoContent = isVideoContent
     }
 }
 
@@ -616,6 +620,7 @@ public struct NetworkBookService: Sendable {
         var title: String?
         var firstDocument: PageDocument?
         var diagnostics: [RuleDiagnostic] = []
+        var detectedVideoContent = false
         var contentVariables = decodeVariables(book.variable)
         contentVariables.merge(decodeVariables(chapter.variable)) { _, chapterValue in chapterValue }
         let stopURL = nextChapterURL.map { value in
@@ -656,12 +661,21 @@ public struct NetworkBookService: Sendable {
                 execution.variables = content.variables
                 contentVariables = execution.variables
                 var pageContent = content.strings.filter { !$0.isEmpty }.joined(separator: "\n")
-                if !isAudio && !isVideo {
-                    pageContent = ChapterImageParser().normalize(pageContent, baseURL: response.finalURL,
-                        allowBareURLs: source.bookSourceType == 2 || rules.imageStyle?.uppercased() == "FULL")
-                }
-                if source.bookSourceType == 0 || source.bookSourceType == 2 {
-                    pageContent = ChapterHTMLFormatter().format(pageContent, baseURL: response.finalURL)
+                let embeddedVideoURL = document.htmlText.flatMap { VideoSourceResolver.extractEmbeddedPlaybackURL(fromHTML: $0) }
+                let textRuleLooksLikeVideo = source.bookSourceType == 0
+                    && (contentRule.contains("startBrowserAwait") || Self.isVideoPlaceholder(pageContent))
+                if let embeddedVideoURL, !VideoSourceResolver.looksLikePlayableContent(pageContent),
+                   isVideo || textRuleLooksLikeVideo {
+                    pageContent = embeddedVideoURL
+                    if !isVideo { detectedVideoContent = true }
+                } else {
+                    if !isAudio && !isVideo {
+                        pageContent = ChapterImageParser().normalize(pageContent, baseURL: response.finalURL,
+                            allowBareURLs: source.bookSourceType == 2 || rules.imageStyle?.uppercased() == "FULL")
+                    }
+                    if source.bookSourceType == 0 || source.bookSourceType == 2 {
+                        pageContent = ChapterHTMLFormatter().format(pageContent, baseURL: response.finalURL)
+                    }
                 }
                 if !pageContent.isEmpty { contents.append(pageContent) }
                 let next = await evaluate(rules.nextContentUrl, in: document, context: execution)
@@ -719,7 +733,14 @@ public struct NetworkBookService: Sendable {
             title = nonempty(value.joinedString)
             execution.variables = value.variables
         }
-        if isAudio { content = AudioBookSourceResolver.extractAudioMarkup(content) }
+        if isAudio {
+            content = AudioBookSourceResolver.extractAudioMarkup(content)
+            if let html = firstDocument?.htmlText,
+               let embedded = AudioBookSourceResolver.extractEmbeddedAudioURL(fromHTML: html),
+               Self.audioContentMatchesPage(content, chapter: chapter, pageURL: firstDocument?.baseURL) {
+                content = embedded
+            }
+        }
         if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !chapter.isVolume {
             diagnostics.append(diagnostic(
                 code: isVideo ? "video.empty" : "content.empty",
@@ -733,8 +754,25 @@ public struct NetworkBookService: Sendable {
             supplementalContent: supplemental,
             lyric: isAudio ? nonempty(execution.variables["lyric"]) ?? chapter.audioLyric : nil,
             diagnostics: diagnostics,
-            pagesVisited: visited.count
+            pagesVisited: visited.count,
+            isVideoContent: detectedVideoContent
         )
+    }
+
+    private static func isVideoPlaceholder(_ content: String) -> Bool {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text == "请刷新查看内容" || text == "其实...1+1=2!"
+    }
+
+    private static func audioContentMatchesPage(_ content: String, chapter: BookChapter, pageURL: String?) -> Bool {
+        let value = content.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !value.isEmpty else { return true }
+        for candidate in [chapter.url, chapter.baseUrl, pageURL ?? ""] {
+            let target = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !target.isEmpty, value == target { return true }
+        }
+        return false
     }
 
     /// Read the comment list supplied by the active chapter's book source.
@@ -1060,6 +1098,11 @@ public struct NetworkBookService: Sendable {
         var isHTML: Bool
         var baseURL: String
         var isFragment = false
+
+        var htmlText: String? {
+            guard isHTML, case .string(let text) = value else { return nil }
+            return text
+        }
 
         init(response: HTTPResponse) {
             let (text, json) = response.decodeTextAndJSON()

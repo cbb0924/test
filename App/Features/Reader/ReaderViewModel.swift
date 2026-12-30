@@ -373,6 +373,8 @@ final class ReaderViewModel: ObservableObject {
     @Published private(set) var requestedPosition: Int
     @Published private(set) var loadedFromCache = false
     @Published private(set) var hasAIModifiedContent = false
+    /// 文本书源实际返回播放页视频直链时，自动切换到原生视频播放器。
+    @Published private(set) var detectedVideoBook = false
     @Published private(set) var hasLoadedCurrentChapter = false {
         didSet {
             // A retry or a new visible scroll chapter can replace the content
@@ -440,6 +442,7 @@ final class ReaderViewModel: ObservableObject {
     /// content rule resolves to a stream URL instead of text.
     var isVideoBook: Bool {
         guard let source else { return false }
+        if detectedVideoBook { return true }
         return source.bookSourceType == 4 || (book.type == 4 && book.origin != "local" && source.id == book.origin)
     }
     var chapterConfiguration: String? { source?.chapterConfiguration }
@@ -931,7 +934,7 @@ final class ReaderViewModel: ObservableObject {
         }
         let verified = pendingSourceContent
         pendingSourceContent = nil
-        let report: ChapterContentReport
+        var report: ChapterContentReport
         if let verified, !forceRefresh, !clearCache {
             await contentCoordinator.saveContent(verified, book: requestedBook, chapter: chapter, source: source)
             report = verified
@@ -940,6 +943,12 @@ final class ReaderViewModel: ObservableObject {
                                                    nextChapterURL: nextChapter?.url, forceRefresh: forceRefresh || clearCache).report
         }
         guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
+        // 旧版本缓存可能保存了占位文案，命中后强制重新解析播放页直链。
+        if Self.isVideoPlaceholderContent(report.content) {
+            report = await contentCoordinator.load(book: requestedBook, chapter: chapter, source: source,
+                                                   nextChapterURL: nextChapter?.url, forceRefresh: true).report
+            guard generation == chapterLoadGeneration, !Task.isCancelled else { throw CancellationError() }
+        }
         return report
     }
 
@@ -1071,6 +1080,10 @@ final class ReaderViewModel: ObservableObject {
             }
         }
         guard requestedGeneration == chapterLoadGeneration, !Task.isCancelled else { return }
+        if isDetectedVideoContent(report) {
+            detectedVideoBook = true
+            return
+        }
         let processed = await Self.process(report, book: book, chapter: chapter, rules: readingRules,
                                            mode: chineseConverterMode, editedByAI: editedByAI)
         guard requestedGeneration == chapterLoadGeneration, !Task.isCancelled else { return }
@@ -1085,6 +1098,21 @@ final class ReaderViewModel: ObservableObject {
                                             rules: [ReplaceRule], mode: ChineseConverterMode,
                                             editedByAI: Bool = false) async -> ProcessedChapter {
         ProcessedChapter(.init(report, chapter: chapter, editedByAI: editedByAI), book: book, chapter: chapter, rules: rules, mode: mode)
+    }
+
+    private func isDetectedVideoContent(_ report: ChapterContentReport) -> Bool {
+        if report.isVideoContent { return true }
+        guard let source, source.bookSourceType == 0 else { return false }
+        let rule = source.ruleContent?.content ?? ""
+        let videoLike = rule.contains("startBrowserAwait") || report.content.contains("请刷新查看内容")
+        guard videoLike else { return false }
+        return VideoSourceResolver.looksLikePlayableContent(report.content)
+            || Self.isVideoPlaceholderContent(report.content)
+    }
+
+    private static func isVideoPlaceholderContent(_ content: String) -> Bool {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text == "请刷新查看内容" || text == "其实...1+1=2!"
     }
 
     func prepareAdjacentWindows() {

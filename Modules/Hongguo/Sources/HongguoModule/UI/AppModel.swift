@@ -101,6 +101,10 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(speedPopupStyle.rawValue, forKey: "hongguo.speedPopupStyle") }
     }
     @Published var speed: Float { didSet { UserDefaults.standard.set(speed, forKey: "hongguo.speed") } }
+    /// 进入红果模块时默认打开的页签（0 首页 / 1 发现 / 2 片单 / 3 我的）。
+    @Published var defaultTab: Int {
+        didSet { UserDefaults.standard.set(min(max(defaultTab, 0), 3), forKey: "hongguo.defaultTab") }
+    }
     @Published var playerAspectModes: PlayerAspectModes { didSet { playerAspectModes.store(in: .standard) } }
     @Published var feedAspectMode: FeedPicture { didSet { feedAspectMode.store(in: .standard) } }
     @Published var playbackQuality: String {
@@ -193,6 +197,8 @@ final class AppModel: ObservableObject {
         preloadNext = defaults.object(forKey: "hongguo.preloadNext") as? Bool ?? true
         let saved = defaults.float(forKey: "hongguo.speed")
         speed = PlaybackSpeed.normalize(saved)
+        let savedDefaultTab = defaults.object(forKey: "hongguo.defaultTab") as? Int ?? 0
+        defaultTab = min(max(savedDefaultTab, 0), 3)
         speedPopupStyle = defaults.string(forKey: "hongguo.speedPopupStyle").flatMap(SpeedPopupStyle.init(rawValue:)) ?? .glass
         playerAspectModes = PlayerAspectModes.load(from: defaults)
         feedAspectMode = FeedPicture.load(from: defaults)
@@ -210,6 +216,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.syncFollowingHistory() }
             .store(in: &followingObservers)
         syncFollowingHistory()
+        tabSelection.index = defaultTab
     }
 
     func recordSearchHistory(_ query: String) {

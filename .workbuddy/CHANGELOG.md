@@ -2,6 +2,24 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-30（红果去更新与默认页签 + 视频/音乐书源修复 + 发现页与网络浏览器优化）
+
+- **类型**：功能 / 体验优化 / 书源兼容 / 缺陷修复
+- **改动摘要**：
+  1. 红果模块彻底移除在线更新相关逻辑：删除 `Updates/UpdateRules.swift`、`UpdateService.swift`、`UpdateTransfer.swift`、`UpdateView.swift`；同步清理 `HongguoModuleRuntime` 更新取消、缓存统计中的「安装包」分类、存储设置清理项、「我的」页检查更新入口与「关于软件」版本更新区；新增「进入红果时默认页签」设置（首页 / 发现 / 片单 / 我的），通过 `UserDefaults` 键 `hongguo.defaultTab` 持久化，进入模块创建 `AppModel` 时自动切换到所选页签。
+  2. 茶杯狐狸等只调用 `startBrowserAwait` 的旧式视频书源修复：`VideoSourceResolver` 新增 `extractEmbeddedPlaybackURL(fromHTML:)` / `looksLikePlayableContent(_:)`，从播放页 `player_aaaa` 配置优先提取当前集直链（`url`，兼容转义/JSON 字段）；`NetworkBookService` 在正文规则返回「请刷新查看内容」等占位文案时自动替换为页面内嵌媒体直链并标记 `ChapterContentReport.isVideoContent`；`ReaderViewModel` 检测到后自动切换原生视频播放模式，并对旧缓存中的占位文案强制重新解析直链。
+  3. 阅读模块发现书源分类页排版优化：`ExploreSourceView` 分类切换改为等高胶囊标签；菜单分组改为卡片容器，标题加色条，控件改为自适应等高网格（`.url` / `.button` / `.toggle` / `.select` 统一圆角、边框、最小高度与文字缩放，避免错位）；右上角刷新按钮改为圆形浅底图标按钮，加载时保持 40×40 占位。
+  4. 音乐 / 听书书源播放修复：`AudioBookSourceResolver` 新增 `extractEmbeddedAudioURL(fromHTML:)`，支持 Base64（含 URL-safe 与补位）或 `<audio>`/`<source>` 直链兜底；`NetworkBookService` 在音乐书源正文结果只是页面 URL 或空内容时改用页面内嵌音频直链。实测 `音乐和听书书源.json`：Hi歌曲 Base64 解码直链带书源请求头返回 `206 audio/mpeg`（ID3 头）；哔哩哔哩听书 jsLib 在 Node 模拟桥接环境完成 WBI 搜索、分 P 列表与 `biliAudioUrl` 取流，音频流返回 `206`（ISO Media），纯 JS MD5 / WBI 签名通过。
+  5. 网络模块内置浏览器优化：`WebModuleBrowserView` 隐藏页面顶部导航栏与名称、隐藏系统底部标签栏（依赖 `ReaderInteractivePopEnabler` 保留右滑退出网页），底部改为单个胶囊浏览器栏集成后退 / 前进 / 刷新或停止 / 返回模块首页 / Safari 打开；关闭 `WKWebView` 自身横滑手势避免抢占右滑退出；新增 `WKDownloadDelegate` 下载处理：识别 `Content-Disposition: attachment`、不可直接展示 MIME 与常见压缩包/文档/安装包扩展名，下载到临时目录并在完成后弹出系统文件导出面板，顶部显示下载状态，退出页面停止加载并清理状态。
+- **关键文件**：
+  - `Modules/Hongguo/Sources/HongguoModule/Updates/*`（删除全部 4 个文件）
+  - `Modules/Hongguo/Sources/HongguoModule/HongguoModuleBridge.swift`、`Core/CacheStorage.swift`、`UI/AppModel.swift`、`UI/MyView.swift`、`UI/SettingsView.swift`
+  - `Sources/LegadoCore/Book/VideoSourceResolver.swift`、`AudioBookModels.swift`、`NetworkBookService.swift`
+  - `App/Features/Reader/ReaderViewModel.swift`、`App/Features/Explore/ExploreView.swift`、`App/Features/Modules/WebModuleViews.swift`
+  - `.workbuddy/CHANGELOG.md`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；`App/Resources` 与 `docs/altstore.json` JSON 校验通过；改动 Swift 文件无尾随空格、`git diff --check` 通过；茶杯狐狸真实播放页提取 m3u8 后 curl 返回 `206` 且 `Content-Type: application/vnd.apple.mpegurl`；Hi歌曲真实播放页解码 mp3 后 curl 返回 `206 audio/mpeg`；Bilibili 听书 jsLib `node --check` 通过并在模拟桥接下成功取到 m4s 音频地址且 curl 返回 `206`；本机为 Windows 无 Xcode，App 内实际点击交互需在 IPA 安装后确认。
+- **构建记录**：待 GitHub Actions `Build IPA` 编译验证。
+
 ## 2026-12-30（规则：后续功能开发注释统一使用中文）
 
 - **类型**：规则

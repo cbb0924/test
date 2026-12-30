@@ -3,34 +3,27 @@
 import Foundation
 
 enum CacheCategory: String, CaseIterable, Sendable {
-    case media, image, updates
+    case media, image
 }
 
 struct CacheSnapshot: Equatable, Sendable {
     var mediaBytes: Int64 = 0
     var imageBytes: Int64 = 0
-    var updatesBytes: Int64 = 0
 
     var totalBytes: Int64 {
-        max(0, mediaBytes) + max(0, imageBytes) + max(0, updatesBytes)
+        max(0, mediaBytes) + max(0, imageBytes)
     }
 
     func bytes(for category: CacheCategory) -> Int64 {
         switch category {
         case .media: return max(0, mediaBytes)
         case .image: return max(0, imageBytes)
-        case .updates: return max(0, updatesBytes)
         }
     }
 }
 
 /// Measures and clears only temporary cache locations; never touches favorites, history, preferences, or account files.
 enum CacheStorage {
-    static var defaultUpdatesDirectory: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("HongguoUpdates-v1", isDirectory: true)
-    }
-
     /// Recursively sums regular-file byte lengths inside `directory`, ignoring symlinks.
     static func directorySize(at directory: URL) -> Int64 {
         let fm = FileManager.default
@@ -77,23 +70,17 @@ enum CacheStorage {
 
     static func measure(
         measureMedia: () async -> Int64,
-        measureImage: () async -> Int64,
-        updatesDirectory: URL = defaultUpdatesDirectory
+        measureImage: () async -> Int64
     ) async -> CacheSnapshot {
         let media = max(0, await measureMedia())
         let image = max(0, await measureImage())
-        let updates = await Task.detached(priority: .utility) {
-            directorySize(at: updatesDirectory)
-        }.value
-        return CacheSnapshot(mediaBytes: media, imageBytes: image, updatesBytes: updates)
+        return CacheSnapshot(mediaBytes: media, imageBytes: image)
     }
 
     static func clear(
         _ category: CacheCategory,
-        allowUpdatesCleanup: Bool = true,
         clearMedia: () async throws -> Void,
         clearImage: () async -> Void,
-        updatesDirectory: URL = defaultUpdatesDirectory,
         measureMedia: () async -> Int64,
         measureImage: () async -> Int64
     ) async throws -> CacheSnapshot {
@@ -102,32 +89,19 @@ enum CacheStorage {
             try await clearMedia()
         case .image:
             await clearImage()
-        case .updates:
-            if allowUpdatesCleanup {
-                await Task.detached(priority: .utility) {
-                    deleteChildren(of: updatesDirectory)
-                }.value
-            }
         }
-        return await measure(measureMedia: measureMedia, measureImage: measureImage, updatesDirectory: updatesDirectory)
+        return await measure(measureMedia: measureMedia, measureImage: measureImage)
     }
 
     static func clearAll(
-        allowUpdatesCleanup: Bool = true,
         clearMedia: () async throws -> Void,
         clearImage: () async -> Void,
-        updatesDirectory: URL = defaultUpdatesDirectory,
         measureMedia: () async -> Int64,
         measureImage: () async -> Int64
     ) async throws -> CacheSnapshot {
         try await clearMedia()
         await clearImage()
-        if allowUpdatesCleanup {
-            await Task.detached(priority: .utility) {
-                deleteChildren(of: updatesDirectory)
-            }.value
-        }
-        return await measure(measureMedia: measureMedia, measureImage: measureImage, updatesDirectory: updatesDirectory)
+        return await measure(measureMedia: measureMedia, measureImage: measureImage)
     }
 
     static func formatBytes(_ bytes: Int64) -> String {

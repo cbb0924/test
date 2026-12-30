@@ -549,12 +549,20 @@ private struct ExploreSourceView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if model.isPerformingAction {
-                    ProgressView().accessibilityLabel("正在执行发现操作")
+                    ProgressView()
+                        .frame(width: 40, height: 40)
+                        .accessibilityLabel("正在执行发现操作")
                 } else {
                     Button { Task { await model.reload() } } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(ReadingTheme.accent)
+                            .frame(width: 40, height: 40)
+                            .background(ReadingTheme.accentSoft, in: Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("刷新")
+                    .accessibilityIdentifier("exploreSource.refresh")
                     .disabled(model.state == .loading)
                 }
             }
@@ -591,19 +599,21 @@ private struct ExploreSourceView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(indexed(model.kinds), id: \.id) { _, kind in
-                    Button(model.displayName(for: kind)) { Task { await model.select(kind: kind) } }
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .foregroundStyle(model.selectedKind?.id == kind.id ? Color.primary : .secondary)
-                        .overlay(alignment: .bottom) {
-                            if model.selectedKind?.id == kind.id {
-                                Rectangle().fill(Color.primary).frame(height: 2)
-                            }
-                        }
-                        .accessibilityAddTraits(model.selectedKind?.id == kind.id ? .isSelected : [])
+                    let selected = model.selectedKind?.id == kind.id
+                    Button { Task { await model.select(kind: kind) } } label: {
+                        Text(model.displayName(for: kind))
+                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? ReadingTheme.onAccent : ReadingTheme.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(selected ? ReadingTheme.accentFill : ReadingTheme.groupedCanvas, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
+            .padding(.vertical, 2)
         }
     }
 
@@ -650,23 +660,41 @@ private struct ExploreSourceView: View {
     }
 
     private func menuSection(_ section: ExploreSourceViewModel.KindSection) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 12) {
             if let heading = section.heading {
-                Text(model.displayName(for: heading)).font(.headline).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 8) {
+                    Capsule()
+                        .fill(ReadingTheme.accent)
+                        .frame(width: 3, height: 15)
+                    Text(model.displayName(for: heading))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ReadingTheme.ink)
+                        .accessibilityAddTraits(.isHeader)
+                }
             }
-            ForEach(Array(section.rows.enumerated()), id: \.offset) { index, row in
-                switch row {
-                case .input(let kind):
-                    ExploreTextInput(model: model, kind: kind).id("\(index):\(kind.id)")
-                case .grid(let kinds):
-                    let width = kinds.allSatisfy { $0.controlKind == .url } ? 104 : controlWidth
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: width), alignment: .leading)], alignment: .leading) {
-                        ForEach(indexed(kinds), id: \.id) { _, kind in
-                            menuControl(for: kind)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(section.rows.enumerated()), id: \.offset) { index, row in
+                    switch row {
+                    case .input(let kind):
+                        ExploreTextInput(model: model, kind: kind).id("\(index):\(kind.id)")
+                    case .grid(let kinds):
+                        let minWidth: CGFloat = kinds.allSatisfy { $0.controlKind == .url } ? 132 : max(controlWidth, 140)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 10)],
+                                  alignment: .leading, spacing: 10) {
+                            ForEach(indexed(kinds), id: \.id) { _, kind in
+                                menuControl(for: kind)
+                            }
                         }
                     }
                 }
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ReadingTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(ReadingTheme.separator, lineWidth: 0.5)
         }
         .padding(.bottom, 12)
         .disabled(model.isPerformingAction)
@@ -685,28 +713,41 @@ private struct ExploreSourceView: View {
                     Task { await model.select(kind: kind) }
                 }
             }
-            .frame(minHeight: 44)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ReadingTheme.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(ReadingTheme.separator, lineWidth: 0.5)
+            }
+            .buttonStyle(.plain)
         case .button:
             Button { Task { await model.triggerButton(kind) } } label: {
                 Text(name)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ReadingTheme.onAccent)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(ReadingTheme.accentFill, in: Capsule())
+                    .background(ReadingTheme.accentFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
         case .toggle:
             Button { Task { await model.cycleToggle(kind) } } label: {
                 HStack(spacing: 6) {
                     Text(value).fontWeight(.semibold)
-                    Text(name)
+                    Text(name).lineLimit(1)
                 }
                 .font(.subheadline)
                 .foregroundStyle(ReadingTheme.ink)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(ReadingTheme.accentSoft, in: Capsule())
+                .background(ReadingTheme.accentSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(kind.options.isEmpty)
@@ -724,16 +765,20 @@ private struct ExploreSourceView: View {
             } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.caption).foregroundStyle(.secondary)
-                        Text(value).font(.subheadline.weight(.medium))
+                        Text(name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(value).font(.subheadline.weight(.medium)).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.medium))
                 }
                 .foregroundStyle(ReadingTheme.ink)
                 .padding(.horizontal, 12).padding(.vertical, 6)
-                .frame(minHeight: 44)
-                .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(ReadingTheme.groupedCanvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(ReadingTheme.separator, lineWidth: 0.5)
+                }
             }
             .disabled(kind.options.isEmpty)
         case .groupHeader, .text:

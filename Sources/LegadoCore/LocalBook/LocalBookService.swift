@@ -141,7 +141,7 @@ public struct LocalBookService: Sendable {
     public static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "flac", "aiff", "aif"]
     public static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "3gp"]
     public static let mediaExtensions: Set<String> = audioExtensions.union(videoExtensions)
-    public static let supportedExtensions: Set<String> = ["txt", "epub", "cbz", "zip"].union(mediaExtensions)
+    public static let supportedExtensions: Set<String> = Set(["txt", "epub", "cbz", "zip"]).union(mediaExtensions)
     public static let comicArchiveExtensions: Set<String> = ["cbz", "zip"]
 
     public static func supports(_ url: URL) -> Bool {

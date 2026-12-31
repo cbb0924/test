@@ -104,6 +104,10 @@ struct ReaderComicView: UIViewRepresentable {
         /// 滚动过程中对连续位置上报做节流，减少 SwiftUI 大视图重算；页码变化和停止滚动时立即上报。
         private var publishCoalesce: DispatchWorkItem?
         private var lastPublishTimestamp: CFTimeInterval = 0
+        /// 用户正在纵向拖动表格（用于边界越界切章判定）。
+        private var edgeDragActive = false
+        /// 一次拖动只触发一次边界切章，避免章节切换前或回弹时重复触发。
+        private var edgeTurnConsumed = false
 
         init(_ owner: ReaderComicView) {
             self.owner = owner
@@ -184,6 +188,8 @@ struct ReaderComicView: UIViewRepresentable {
                 list.register(ComicRowCell.self, forCellReuseIdentifier: "comic")
                 list.estimatedRowHeight = 0
                 list.isPrefetchingEnabled = false
+                // 章节内容不足一屏时也允许橡皮筋越界拖动，保证仍能继续上滑/下滑切章。
+                list.alwaysBounceVertical = true
                 list.dataSource = self
                 list.delegate = self
                 let zoom = ComicZoomView(content: list)
@@ -838,16 +844,39 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if scrollView === table { handleEdgeTurnIfNeeded(scrollView) }
             if restorePosition == nil { publishPosition() }
+        }
+
+        /// 条漫滚动到最底部后继续上滑进入下一章，到达最顶部后继续下滑进入上一章末尾。
+        private func handleEdgeTurnIfNeeded(_ scroll: UIScrollView) {
+            guard edgeDragActive, !edgeTurnConsumed, restorePosition == nil else { return }
+            guard let direction = ComicEdgeTurnPolicy.direction(
+                offsetY: scroll.contentOffset.y,
+                contentHeight: scroll.contentSize.height,
+                boundsHeight: scroll.bounds.height,
+                topInset: scroll.adjustedContentInset.top,
+                bottomInset: scroll.adjustedContentInset.bottom
+            ) else { return }
+            edgeTurnConsumed = true
+            pause()
+            owner.onChapter(direction)
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             restorePosition = nil
+            if scrollView === table {
+                edgeDragActive = true
+                edgeTurnConsumed = false
+            }
             if scrollView === pager { dragStart = scrollView.contentOffset.x }
             pause()
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if scrollView === table {
+                edgeDragActive = false
+            }
             if !decelerate {
                 applyDeferredGeometryIfNeeded()
                 if restorePosition == nil { publishPosition(force: true) }

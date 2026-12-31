@@ -2,6 +2,21 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（条漫滚动边界越界自动切换上一章 / 下一章）
+
+- **类型**：功能 / 体验优化
+- **改动摘要**：
+  1. 边界越界切章策略（`Sources/LegadoCore/Book/ReaderInteractionPolicies.swift`）：新增 `ComicEdgeTurnPolicy`，按当前纵向偏移、内容高度、可视高度与内边距判断是否越过顶部 / 底部边界达到 `44pt` 拖动阈值，返回 `1`（下一章）、`-1`（上一章）或 `nil`；内容不足一屏时上下边界重合，两个方向仍可分别触发。
+  2. 条漫滚动切章（`App/Features/Reader/ReaderComicView.swift`）：纵向表格开启 `alwaysBounceVertical`，用户拖动过程中到达最底部后继续上滑越界即请求下一章（从新章顶部开始）；到达最顶部后继续下滑越界即请求上一章并定位到上一章末尾（复用现有 `moveChapter(-1, fromPageEdge: true)` 路径）；每次拖动只触发一次，防止回弹或章节切换前重复触发；仅响应用户拖动，惯性滑动与自动翻页不受影响；到达首章 / 末章时由上层现有守卫拦截并自然回弹。
+  3. 新增测试：`Tests/LegadoCoreTests/ReaderInteractionPoliciesTests.swift` 覆盖阈值内外、边界内边距、短内容与未布局场景；`Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift` 覆盖纵向漫画上下边界拖动触发、阈值内不触发、单次拖动只触发一次与松手后可再次触发。
+- **关键文件**：
+  - `Sources/LegadoCore/Book/ReaderInteractionPolicies.swift`
+  - `App/Features/Reader/ReaderComicView.swift`
+  - `Tests/LegadoCoreTests/ReaderInteractionPoliciesTests.swift`
+  - `Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与实机手势效果以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-31（修复启动瞬间闪现空书源 / 空书架导入提示页）
 
 - **类型**：修复 / 体验优化

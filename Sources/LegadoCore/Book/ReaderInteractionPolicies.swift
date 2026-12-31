@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum ComicReadingMode: Int, Codable, CaseIterable, Identifiable, Sendable {
@@ -33,6 +34,25 @@ public enum ComicReadingMode: Int, Codable, CaseIterable, Identifiable, Sendable
     /// Dragging the content left reveals the page to the right and vice versa.
     public func horizontalStep(forSwipeDirection direction: Int) -> Int {
         -horizontalStep(forVisualDirection: direction)
+    }
+}
+
+/// 条漫纵向滚动越过边界继续拖动时的切章判定。
+public enum ComicEdgeTurnPolicy {
+    /// 超出可滚动边界继续拖动的距离阈值（pt），达到后触发切章。
+    public static let pullDistance: CGFloat = 44
+
+    /// 根据当前纵向偏移判断切章方向：1 为下一章，-1 为上一章，nil 为不触发。
+    public static func direction(
+        offsetY: CGFloat, contentHeight: CGFloat, boundsHeight: CGFloat,
+        topInset: CGFloat = 0, bottomInset: CGFloat = 0
+    ) -> Int? {
+        guard boundsHeight > 0 else { return nil }
+        let minimum = -topInset
+        let maximum = max(minimum, contentHeight - boundsHeight + bottomInset)
+        if offsetY - maximum >= pullDistance { return 1 }
+        if minimum - offsetY >= pullDistance { return -1 }
+        return nil
     }
 }
 

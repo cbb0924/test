@@ -1845,6 +1845,44 @@ final class ReaderComicGeometryTests: XCTestCase {
         XCTAssertTrue(pager.isScrollEnabled)
     }
 
+    func testVerticalComicPullPastEdgesRequestsAdjacentChaptersOncePerDrag() async throws {
+        for boundary in [-1, 1] {
+            var chapters: [Int] = []
+            let (window, view, _) = try presentComic(.vertical, onChapter: { chapters.append($0) })
+            defer { window.isHidden = true }
+            let table = try XCTUnwrap(view as? UITableView)
+            try await waitForComic { table.contentSize.height > table.bounds.height && table.bounds.height > 0 }
+            // 等待首次布局后的异步位置恢复完成，避免覆盖测试手动设置的偏移。
+            try await Task.sleep(nanoseconds: 120_000_000)
+            let bottom = table.contentSize.height - table.bounds.height
+            let startOffset = boundary > 0 ? bottom : 0
+            table.delegate?.scrollViewWillBeginDragging?(table)
+            table.setContentOffset(CGPoint(x: 0, y: startOffset), animated: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            XCTAssertTrue(chapters.isEmpty)
+            // 越过边界但未达到阈值时不切章。
+            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance - 8)),
+                                  animated: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            XCTAssertTrue(chapters.isEmpty)
+            // 越过阈值触发一次相邻章节切换。
+            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 16)),
+                                  animated: false)
+            try await waitForComic { chapters == [boundary] }
+            // 同一次拖动继续越界或橡皮筋回弹都不再重复触发。
+            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 60)),
+                                  animated: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            XCTAssertEqual(chapters, [boundary])
+            table.delegate?.scrollViewDidEndDragging?(table, willDecelerate: false)
+            // 松手后再次拖动可重新触发。
+            table.delegate?.scrollViewWillBeginDragging?(table)
+            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 16)),
+                                  animated: false)
+            try await waitForComic { chapters == [boundary, boundary] }
+        }
+    }
+
     func testAutomaticTurnAtLastImageRequestsNextChapter() async throws {
         var chapters: [Int] = []
         let (window, _, _) = try presentComic(.leftToRight, page: 4, onChapter: { chapters.append($0) }, onPause: {})

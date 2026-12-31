@@ -47,6 +47,37 @@ struct ReaderInteractionPoliciesTests {
         }
     }
 
+    @Test func comicEdgeTurnTriggersOnlyAfterPullingPastBoundary() {
+        func direction(_ offset: CGFloat, content: CGFloat = 2000, bounds: CGFloat = 700,
+                       top: CGFloat = 0, bottom: CGFloat = 0) -> Int? {
+            ComicEdgeTurnPolicy.direction(offsetY: offset, contentHeight: content, boundsHeight: bounds,
+                                          topInset: top, bottomInset: bottom)
+        }
+        // 在章节内部或刚到达边界时不切章。
+        #expect(direction(0) == nil)
+        #expect(direction(800) == nil)
+        #expect(direction(1300) == nil)
+        #expect(direction(1300 + ComicEdgeTurnPolicy.pullDistance - 1) == nil)
+        #expect(direction(-1) == nil)
+        #expect(direction(-(ComicEdgeTurnPolicy.pullDistance - 1)) == nil)
+        // 越过底部继续上滑进入下一章，越过顶部继续下滑进入上一章。
+        #expect(direction(1300 + ComicEdgeTurnPolicy.pullDistance) == 1)
+        #expect(direction(1300 + ComicEdgeTurnPolicy.pullDistance + 60) == 1)
+        #expect(direction(-ComicEdgeTurnPolicy.pullDistance) == -1)
+        #expect(direction(-ComicEdgeTurnPolicy.pullDistance - 60) == -1)
+        // 内容不足一屏时边界重合，两个方向仍可分别触发。
+        #expect(direction(0, content: 200, bounds: 700) == nil)
+        #expect(direction(ComicEdgeTurnPolicy.pullDistance, content: 200, bounds: 700) == 1)
+        #expect(direction(-ComicEdgeTurnPolicy.pullDistance, content: 200, bounds: 700) == -1)
+        // 按实际内边距计算可滚动边界。
+        #expect(direction(1300 + 50 + ComicEdgeTurnPolicy.pullDistance, top: 20, bottom: 50) == 1)
+        #expect(direction(1300 + 50 + ComicEdgeTurnPolicy.pullDistance - 1, top: 20, bottom: 50) == nil)
+        #expect(direction(-20 - ComicEdgeTurnPolicy.pullDistance, top: 20, bottom: 50) == -1)
+        #expect(direction(-20 - ComicEdgeTurnPolicy.pullDistance + 1, top: 20, bottom: 50) == nil)
+        // 未完成布局（高度为 0）时不触发。
+        #expect(direction(100, bounds: 0) == nil)
+    }
+
     @Test func throttleRejectsBurstsUntilTheOriginalDeadline() {
         var throttle = HardwarePagingThrottle()
         let accepted = [1.0, 1.0, 1.17, 1.18, 1.19, 2.0].map { throttle.shouldAccept(at: $0) }

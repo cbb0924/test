@@ -366,8 +366,14 @@ private struct BookshelfView: View {
                     }
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if library.books.isEmpty {
-                            EmptyBookshelfHero { showsLocalImporter = true }
-                                .padding(.top, min(80, max(24, geometry.size.height * 0.075)))
+                            if library.didFinishInitialLoad {
+                                EmptyBookshelfHero { showsLocalImporter = true }
+                                    .padding(.top, min(80, max(24, geometry.size.height * 0.075)))
+                            } else {
+                                bookshelfLoadingPlaceholder(
+                                    width: geometry.size.width - geometry.safeAreaInsets.leading - geometry.safeAreaInsets.trailing
+                                )
+                            }
                         } else if books.isEmpty {
                             emptySelection(groupIsEmpty: allBooks.isEmpty)
                         } else {
@@ -621,6 +627,52 @@ private struct BookshelfView: View {
             for: bookshelfLayout, width: width, accessibility: dynamicTypeSize.isAccessibilitySize
         )
         return Array(repeating: GridItem(.flexible(), spacing: BookshelfGridLayout.spacing, alignment: .top), count: count)
+    }
+
+    /// 首次读取书架完成前展示骨架占位，避免短暂闪现“书架还是空的 / 添加书源”默认页面。
+    @ViewBuilder
+    private func bookshelfLoadingPlaceholder(width: CGFloat) -> some View {
+        if bookshelfLayout.hasPrefix("grid") {
+            LazyVGrid(columns: gridColumns(width: width), alignment: .leading, spacing: 24) {
+                ForEach(0..<6, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas)
+                            .aspectRatio(0.72, contentMode: .fit)
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas)
+                            .frame(width: 82, height: 13)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas.opacity(0.65))
+                            .frame(width: 54, height: 10)
+                    }
+                }
+            }
+            .padding(.top, 12)
+            .accessibilityHidden(true)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(0..<6, id: \.self) { _ in
+                    HStack(spacing: 14) {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas)
+                            .frame(width: 52, height: 70)
+                        VStack(alignment: .leading, spacing: 9) {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(ReadingTheme.groupedCanvas)
+                                .frame(width: 132, height: 14)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(ReadingTheme.groupedCanvas.opacity(0.65))
+                                .frame(width: 88, height: 11)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 10)
+                }
+            }
+            .padding(.top, 8)
+            .accessibilityHidden(true)
+        }
     }
 
 }

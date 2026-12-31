@@ -175,6 +175,8 @@ final class BookLibraryModel: ObservableObject {
     let bookURLChanges = PassthroughSubject<(from: String, to: String), Never>()
     @Published private(set) var books: [Book] = []
     @Published private(set) var groups: [BookGroup] = []
+    /// 启动后首次读取书架是否已有结果（成功或失败），用于避免空书架默认页闪现。
+    @Published private(set) var didFinishInitialLoad = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var updateMessage: String?
     @Published private(set) var shelfUpdate: ShelfUpdateProgress?
@@ -272,13 +274,22 @@ final class BookLibraryModel: ObservableObject {
 
     func load() async {
         guard !Task.isCancelled else { return }
-        if hasLoadedShelf { await reloadShelf(); return }
+        if hasLoadedShelf {
+            await reloadShelf()
+            didFinishInitialLoad = true
+            return
+        }
         // Startup and incoming files may request the first snapshot together.
-        if let initialLoad { await initialLoad.value; return }
+        if let initialLoad {
+            await initialLoad.value
+            didFinishInitialLoad = true
+            return
+        }
         let first = Task { await reloadShelf() }
         initialLoad = first
         await first.value
         initialLoad = nil
+        didFinishInitialLoad = true
     }
 
     private func reloadShelf() async {

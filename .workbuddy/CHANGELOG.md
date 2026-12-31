@@ -2,6 +2,19 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（修复启动瞬间闪现空书源 / 空书架导入提示页）
+
+- **类型**：修复 / 体验优化
+- **改动摘要**：
+  1. 书源与书架首次读取完成标记：`SourceLibraryModel`、`BookLibraryModel` 新增 `@Published didFinishInitialLoad`，在首次 `load()` 完成（无论成功或失败）后置为 `true`，供启动页面区分「尚未加载完成」与「确实为空」。
+  2. 发现页启动占位（`ExploreView`）：首次读取书源未完成时不再提前渲染「暂无发现书源 / 添加书源」空状态，改为展示与书源列表同布局的轻量骨架占位（含标题右侧数量骨架）；读取完成后再显示真实书源分组或真正的空状态。
+  3. 书架页启动占位（`RootTabView` 中 `BookshelfView`）：首次读取书架未完成时不再提前渲染「书架还是空的 / 添加书源」默认引导页，按当前宫格列数 / 列表布局展示骨架占位；读取完成后再显示真实书籍或真正的空书架引导，避免进入 App 时错误页面一闪而过。
+- **关键文件**：
+  - `App/Features/Sources/SourceLibraryModel.swift`、`App/Features/Books/BookLibraryModel.swift`
+  - `App/Features/Explore/ExploreView.swift`、`App/RootTabView.swift`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与启动效果以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建完成后补充。
+
 ## 2026-12-31（漫画滑动逐张卡顿深度优化：对齐安卓解码策略 + 滚动期间零重排/零 SwiftUI 回调）
 
 - **类型**：性能优化 / 修复

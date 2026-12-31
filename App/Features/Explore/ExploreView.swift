@@ -43,14 +43,17 @@ struct ExploreView: View {
 
     var body: some View {
         let entries = exploreEntries
+        let isLoading = entries.isEmpty && !sourceLibrary.didFinishInitialLoad
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 VStack(spacing: 0) {
-                    sectionHeading(count: entries.count)
+                    sectionHeading(count: entries.count, loading: isLoading)
                         .padding(.top, 4)
-                        .padding(.bottom, entries.isEmpty ? 0 : 10)
-                    if entries.isEmpty {
+                        .padding(.bottom, entries.isEmpty && !isLoading ? 0 : 10)
+                    if isLoading {
+                        loadingState
+                    } else if entries.isEmpty {
                         emptyState
                     } else {
                         let groups = groupedEntries(entries)
@@ -427,8 +430,8 @@ struct ExploreView: View {
         .padding(.bottom, 18)
     }
 
-    private func sectionHeading(count: Int) -> some View {
-        let isEmpty = count == 0
+    private func sectionHeading(count: Int, loading: Bool = false) -> some View {
+        let isEmpty = count == 0 && !loading
         return HStack(spacing: 10) {
             if !isEmpty {
                 Capsule()
@@ -440,23 +443,61 @@ struct ExploreView: View {
                 .font(.title3.bold())
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            NavigationLink { SourceManagementView() } label: {
-                HStack(spacing: 5) {
-                    Text("\(count)个书源")
-                        .font(.footnote)
-                    if !isEmpty {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .medium))
+            if loading {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(ReadingTheme.groupedCanvas)
+                    .frame(width: 54, height: 12)
+                    .accessibilityHidden(true)
+            } else {
+                NavigationLink { SourceManagementView() } label: {
+                    HStack(spacing: 5) {
+                        Text("\(count)个书源")
+                            .font(.footnote)
+                        if !isEmpty {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .medium))
+                        }
                     }
+                    .foregroundStyle(ReadingTheme.ink.opacity(0.55))
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(ReadingTheme.ink.opacity(0.55))
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("explore.sourceCount")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("explore.sourceCount")
         }
         .padding(.horizontal, isEmpty ? 0 : 3)
+    }
+
+    /// 首次读取书源完成前展示骨架占位，避免先闪出“暂无发现书源 / 添加书源”默认页面。
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            ForEach(0..<5, id: \.self) { _ in
+                HStack(spacing: 16) {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(ReadingTheme.groupedCanvas)
+                        .frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 7) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas)
+                            .frame(width: 128, height: 14)
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(ReadingTheme.groupedCanvas.opacity(0.65))
+                            .frame(width: 84, height: 11)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: 60)
+                .background {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(ReadingTheme.surface)
+                        .shadow(color: .black.opacity(0.03), radius: 10, y: 4)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private var emptyState: some View {

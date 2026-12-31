@@ -280,6 +280,8 @@ final class SourceLibraryModel: ObservableObject {
         didSet { rebuildCatalogIndex() }
     }
     @Published private(set) var isWorking = false
+    /// 启动后首次读取书源是否已有结果（成功或失败），用于避免空列表默认页闪现。
+    @Published private(set) var didFinishInitialLoad = false
     @Published var notice: Notice?
     @Published var pendingImport: PendingImport?
     private(set) var catalogIndex = SourceCatalogIndex()
@@ -384,9 +386,15 @@ final class SourceLibraryModel: ObservableObject {
     }
 
     func load(force: Bool = false) async {
-        guard force || !hasLoadedSources else { return }
+        guard force || !hasLoadedSources else {
+            didFinishInitialLoad = true
+            return
+        }
         isWorking = true
-        defer { isWorking = false }
+        defer {
+            isWorking = false
+            didFinishInitialLoad = true
+        }
         do {
             try await loadSources(force: force)
         } catch {

@@ -13,7 +13,7 @@
   - `App/Features/Sources/SourceLibraryModel.swift`、`App/Features/Books/BookLibraryModel.swift`
   - `App/Features/Explore/ExploreView.swift`、`App/RootTabView.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与启动效果以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建完成后补充。
+- **构建记录**：提交 `230f9b4`，GitHub Actions `Build IPA` [run #37](https://github.com/cbb0924/test/actions/runs/52939680760) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`，SHA256 `2dd0b6e61316c2b1a72cb2b293c7a4d0b9e8a05c00bf8ee0dd778a4f2f474ae3`。
 
 ## 2026-12-31（漫画滑动逐张卡顿深度优化：对齐安卓解码策略 + 滚动期间零重排/零 SwiftUI 回调）
 

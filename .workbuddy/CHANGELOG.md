@@ -15,7 +15,7 @@
   - `App/Features/Reader/ReaderComicView.swift`
   - `Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与真机手感以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `6bf15cb`，GitHub Actions `Build IPA` [run #39](https://github.com/cbb0924/test/actions/runs/52991505521) 结论 `success`（前两次因 macOS 运行器排队 15 分钟未分配被系统取消，第三次重跑成功）；产物 `artifacts/legado-unsigned.ipa`，SHA256 `93dc336fabd6ac9d6a757c302f4f3deb0aaa29ff598e2710ad83bc3e70f66b1d`。
 
 ## 2026-12-31（条漫滚动边界越界自动切换上一章 / 下一章）
 

@@ -79,18 +79,25 @@ struct ReaderComicView: UIViewRepresentable {
         private var elapsed: TimeInterval = 0
         private var remainder: CGFloat = 0
         private let images = NSCache<NSString, UIImage>()
-        private struct InflightImage {
+        /// 单个图片加载任务；priority 可在被可见页复用时提升，避免预取占住解码名额。
+        @MainActor
+        private final class InflightImage {
             let id = UUID()
-            let task: Task<UIImage, Error>
+            var priority: TaskPriority
+            var task: Task<UIImage, Error>?
+            init(priority: TaskPriority) { self.priority = priority }
         }
         private var inflight: [String: InflightImage] = [:]
+        /// 当前屏幕上显示的图片行，用于快速滑动时清理已经离开视口的加载任务。
+        private var displayedRows: Set<Int> = []
         private var ratioPreloadTask: Task<Void, Never>?
-        /// 解码目标宽度（像素）：按屏幕宽度放大 1.5 倍兼顾清晰度与解码/纹理上传耗时。
-        private let decodeTargetWidth: CGFloat = {
+        /// 解码目标宽度（像素）：对齐实际显示宽度，不再按竖屏最长边放大导致超大位图解码与纹理上传。
+        private func decodeWidth() -> CGFloat {
             let screen = UIScreen.main
-            let pixelWidth = max(screen.bounds.width, screen.bounds.height) * screen.scale
-            return min(2048, max(1080, pixelWidth * 0.8))
-        }()
+            let width = table?.bounds.width ?? pager?.bounds.width ?? 0
+            let logical = width > 1 ? width : screen.bounds.width
+            return min(2560, max(720, ceil(logical * screen.scale)))
+        }
         /// 合并同一轮事件循环内的多张图片尺寸更新，避免逐张触发表格重排。
         private var geometryUpdateScheduled = false
         private var pendingGeometryRows: Set<Int> = []
@@ -127,6 +134,7 @@ struct ReaderComicView: UIViewRepresentable {
                 ratios = [:]
                 pendingGeometryRows.removeAll()
                 geometryUpdateScheduled = false
+                displayedRows.removeAll()
                 publishCoalesce?.cancel()
                 publishCoalesce = nil
                 if chapterChanged { lastPublished = nil }
@@ -212,6 +220,7 @@ struct ReaderComicView: UIViewRepresentable {
             ratioPreloadTask?.cancel()
             ratioPreloadTask = nil
             cancelInflight()
+            displayedRows.removeAll()
             images.removeAllObjects()
             table?.delegate = nil
             table?.dataSource = nil
@@ -337,6 +346,7 @@ struct ReaderComicView: UIViewRepresentable {
 
         private func load(_ address: String, row: Int, artwork: ComicArtwork) {
             artwork.task?.cancel()
+            artwork.task = nil
             artwork.setRetryVisible(false)
             artwork.caption.text = nil
             let source = owner.source, book = owner.book, chapter = owner.chapter
@@ -353,15 +363,22 @@ struct ReaderComicView: UIViewRepresentable {
             artwork.task = Task { [weak self, weak artwork] in
                 guard let self else { return }
                 do {
-                    let image = try await self.imageTask(
-                        for: address, key: key, source: source, book: book, chapter: chapter
-                    ).task.value
+                    let control = self.imageTask(
+                        for: address, key: key, source: source, book: book, chapter: chapter,
+                        priority: .userInitiated
+                    )
+                    guard let task = control.task else { return }
+                    let image = try await task.value
                     try Task.checkCancellation()
                     guard let artwork, self.owner.chapter.id == chapter.id else { return }
                     artwork.show(image)
                     self.updateSize(image, row: row)
+                } catch is CancellationError {
+                    guard !Task.isCancelled, let artwork, self.owner.chapter.id == chapter.id else { return }
+                    // 共享任务被清理（如快速滚动离开预取窗口）时，仍在屏幕上的图片重新排队。
+                    self.load(address, row: row, artwork: artwork)
                 } catch {
-                    guard !Task.isCancelled, let artwork else { return }
+                    guard !Task.isCancelled, let artwork, self.owner.chapter.id == chapter.id else { return }
                     artwork.setLoading(false)
                     artwork.caption.text = "图片加载失败\n\(error.localizedDescription)"
                     artwork.setRetryVisible(true)
@@ -374,29 +391,36 @@ struct ReaderComicView: UIViewRepresentable {
             for address: String, key: String, source: BookSource, book: Book, chapter: BookChapter,
             priority: TaskPriority = .userInitiated
         ) -> InflightImage {
-            if let existing = inflight[key] { return existing }
-            let targetWidth = decodeTargetWidth
-            let task = Task<UIImage, Error>(priority: priority) { [weak self] in
+            if let existing = inflight[key] {
+                if priority.rawValue > existing.priority.rawValue { existing.priority = priority }
+                return existing
+            }
+            let targetWidth = decodeWidth()
+            let control = InflightImage(priority: priority)
+            control.task = Task<UIImage, Error>(priority: priority) { [weak self, weak control] in
                 let data = try await ChapterImageLoader().load(address, source: source, book: book, chapter: chapter)
                 try Task.checkCancellation()
-                let image = try await Self.decodeImage(data, targetWidth: targetWidth)
+                let image = try await Self.decodeImage(
+                    data, targetWidth: targetWidth, priority: control?.priority ?? priority
+                )
                 try Task.checkCancellation()
                 self?.store(image, forKey: key)
                 return image
             }
-            let entry = InflightImage(task: task)
-            inflight[key] = entry
-            let entryID = entry.id
-            Task { [weak self] in
-                _ = try? await task.value
-                guard let self, self.inflight[key]?.id == entryID else { return }
-                self.inflight.removeValue(forKey: key)
+            inflight[key] = control
+            let entryID = control.id
+            if let task = control.task {
+                Task { [weak self] in
+                    _ = try? await task.value
+                    guard let self, self.inflight[key]?.id == entryID else { return }
+                    self.inflight.removeValue(forKey: key)
+                }
             }
-            return entry
+            return control
         }
 
         private func cancelInflight() {
-            for entry in inflight.values { entry.task.cancel() }
+            for entry in inflight.values { entry.task?.cancel() }
             inflight.removeAll()
         }
 
@@ -406,13 +430,22 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         /// 限制并发解码并缩小解码尺寸：既保证放大清晰度，又避免超大位图解码与纹理上传拖慢滑动。
-        private nonisolated static func decodeImage(_ data: Data, targetWidth: CGFloat) async throws -> UIImage {
-            await ComicImageDecodeGate.shared.acquire()
+        private nonisolated static func decodeImage(_ data: Data, targetWidth: CGFloat, priority: TaskPriority) async throws -> UIImage {
+            await ComicImageDecodeGate.shared.acquire(priority: priority)
             do {
-                let image = try await Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let task = Task.detached(priority: priority) {
                     try Task.checkCancellation()
-                    return try Self.decodeSyncImage(data, targetWidth: targetWidth)
-                }.value
+                    let image = try Self.decodeSyncImage(data, targetWidth: targetWidth)
+                    try Task.checkCancellation()
+                    return image
+                }
+                let image = try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+                try Task.checkCancellation()
                 await ComicImageDecodeGate.shared.release()
                 return image
             } catch {
@@ -428,28 +461,39 @@ struct ReaderComicView: UIViewRepresentable {
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
             let pixelWidth = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
             let pixelHeight = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            let rotated = (5...8).contains(orientation)
             var scale: CGFloat = 1
             if pixelWidth > 0, pixelHeight > 0 {
                 let width = CGFloat(pixelWidth)
                 let height = CGFloat(pixelHeight)
-                // 只按目标显示宽度缩放，完整保留长条漫画的清晰度。
-                scale = min(scale, max(targetWidth, 1) / width)
+                // 只按实际显示像素宽度缩放（对齐安卓按屏幕宽度解码），完整保留长条漫画的清晰度。
+                let displayWidth = rotated ? height : width
+                scale = min(scale, max(targetWidth, 1) / displayWidth)
                 // 限制解码后的总像素数，避免超大图片占用过多内存并拖慢纹理上传。
-                let maxPixels: CGFloat = 9_000_000
+                let maxPixels: CGFloat = 8_000_000
                 if width * height * scale * scale > maxPixels {
                     scale = sqrt(maxPixels / (width * height))
                 }
             }
-            var options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true
-            ]
             let longest = max(pixelWidth, pixelHeight)
-            if longest > 0 {
-                options[kCGImageSourceThumbnailMaxPixelSize] = max(1, longest * scale)
+            let cgImage: CGImage?
+            if scale >= 0.999, orientation == 1 {
+                // 无需缩放或旋转时直接解码原图，省去缩略图重采样开销。
+                let directOptions: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+                cgImage = CGImageSourceCreateImageAtIndex(source, 0, directOptions as CFDictionary)
+            } else {
+                var options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                if longest > 0 {
+                    options[kCGImageSourceThumbnailMaxPixelSize] = max(1, longest * scale)
+                }
+                cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
             }
-            guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            guard let decoded = cgImage else {
                 throw ChapterImageError.emptyImage
             }
             return UIImage(cgImage: decoded)
@@ -489,10 +533,46 @@ struct ReaderComicView: UIViewRepresentable {
                 guard let address = imageAddress(at: targetRow) else { continue }
                 let key = "\(source.id)|\(chapter.url)|\(address)"
                 if images.object(forKey: key as NSString) != nil || inflight[key] != nil { continue }
-                let task = imageTask(
+                let control = imageTask(
                     for: address, key: key, source: source, book: book, chapter: chapter, priority: .utility
-                ).task
-                Task { _ = try? await task.value }
+                )
+                guard let task = control.task else { continue }
+                // 预取完成后立即记录宽高比：尚未布局到的行直接按真实高度排版，减少滚动中重排。
+                Task { [weak self] in
+                    guard let image = try? await task.value else { return }
+                    guard let self, self.owner.chapter.id == chapter.id else { return }
+                    self.updateSize(image, row: targetRow)
+                }
+            }
+        }
+
+        /// 允许保留加载任务的行范围：当前可见图片及其前后预取窗口。
+        private func allowedImageRows() -> Set<Int> {
+            var rows = Set<Int>()
+            for row in displayedRows {
+                guard let ordinal = imageIndexByRow[row] else { continue }
+                for offset in [-1, 0, 1, 2, 3] {
+                    let index = ordinal + offset
+                    if imageRows.indices.contains(index) { rows.insert(imageRows[index]) }
+                }
+            }
+            return rows
+        }
+
+        /// 取消已经滑出预取窗口的加载任务，避免快速滑动时旧任务占满解码并发名额。
+        private func pruneInflight() {
+            guard !inflight.isEmpty, !displayedRows.isEmpty else { return }
+            let keep = allowedImageRows()
+            let source = owner.source, chapter = owner.chapter
+            var keys = Set<String>()
+            for row in keep {
+                guard let address = imageAddress(at: row) else { continue }
+                keys.insert("\(source.id)|\(chapter.url)|\(address)")
+            }
+            let stale = inflight.keys.filter { !keys.contains($0) }
+            for key in stale {
+                inflight[key]?.task?.cancel()
+                inflight.removeValue(forKey: key)
             }
         }
 
@@ -513,24 +593,14 @@ struct ReaderComicView: UIViewRepresentable {
                     addresses: addresses, source: source, book: book, chapter: chapter
                 )
                 guard !Task.isCancelled, let self, self.owner.chapter.id == chapter.id, self.table === table else { return }
-                var changed = false
+                var changedRows: [Int] = []
                 for (row, ratio) in found where self.ratios[row] != ratio {
                     self.ratios[row] = ratio
-                    changed = true
+                    changedRows.append(row)
                 }
-                guard changed else { return }
-                let anchor = table.indexPathsForVisibleRows?.first
-                let offset = anchor.map { table.contentOffset.y - table.rectForRow(at: $0).minY } ?? 0
-                UIView.performWithoutAnimation {
-                    table.beginUpdates()
-                    table.endUpdates()
-                    if let anchor, anchor.row < self.owner.blocks.count {
-                        table.contentOffset.y = max(0, min(table.rectForRow(at: anchor).minY + offset,
-                            max(0, table.contentSize.height - table.bounds.height)))
-                    }
-                }
-                self.restore()
-                self.publishPosition()
+                guard !changedRows.isEmpty else { return }
+                self.pendingGeometryRows.formUnion(changedRows)
+                self.scheduleGeometryUpdate()
             }
         }
 
@@ -570,19 +640,28 @@ struct ReaderComicView: UIViewRepresentable {
             let ratio = image.size.height / max(image.size.width, 1)
             guard ratio > 0, abs((ratios[row] ?? 1.4) - ratio) > 0.001 else { return }
             ratios[row] = ratio
-            // 不在 cellForRowAt 内直接更新表格几何，合并到下一轮事件循环统一重排。
-            guard table != nil else { return }
             pendingGeometryRows.insert(row)
+            scheduleGeometryUpdate()
+        }
+
+        private func scheduleGeometryUpdate() {
+            guard table != nil, !pendingGeometryRows.isEmpty else { return }
+            // 用户滚动过程中不修改表格几何，等滚动停止后合并一次重排，避免每张图片到达都卡一下。
+            guard !isUserScrolling else { return }
             guard !geometryUpdateScheduled else { return }
             geometryUpdateScheduled = true
             DispatchQueue.main.async { [weak self] in self?.applyPendingGeometryUpdates() }
         }
 
         /// 同一轮事件循环里多张图片返回时只做一次表格重排，避免逐张触发布局造成滑动卡顿。
-        private func applyPendingGeometryUpdates() {
+        private func applyPendingGeometryUpdates(ignoreScrollState: Bool = false) {
             geometryUpdateScheduled = false
+            guard let table, table === self.table, table.window != nil else {
+                pendingGeometryRows.removeAll()
+                return
+            }
+            guard ignoreScrollState || !isUserScrolling, !pendingGeometryRows.isEmpty else { return }
             pendingGeometryRows.removeAll()
-            guard let table, table === self.table, table.window != nil else { return }
             let anchor = table.indexPathsForVisibleRows?.first
             let offset = anchor.map { table.contentOffset.y - table.rectForRow(at: $0).minY } ?? 0
             UIView.performWithoutAnimation {
@@ -597,23 +676,40 @@ struct ReaderComicView: UIViewRepresentable {
             publishPosition()
         }
 
+        private func applyDeferredGeometryIfNeeded() {
+            guard !pendingGeometryRows.isEmpty else { return }
+            geometryUpdateScheduled = false
+            applyPendingGeometryUpdates(ignoreScrollState: true)
+        }
+
         func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+            displayedRows.insert(indexPath.row)
             (cell as? ComicRowCell)?.artwork.resumeIfCancelled()
             prefetchNeighbors(of: indexPath.row)
+            pruneInflight()
         }
 
         func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+            displayedRows.remove(indexPath.row)
             (cell as? ComicRowCell)?.artwork.task?.cancel()
+            pruneInflight()
         }
 
         func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-            (cell as? ComicPageCell)?.artwork.resumeIfCancelled()
+            guard imageRows.indices.contains(indexPath.item) else { return }
             let row = imageRows[mappedIndex(indexPath.item)]
+            displayedRows.insert(row)
+            (cell as? ComicPageCell)?.artwork.resumeIfCancelled()
             prefetchNeighbors(of: row)
+            pruneInflight()
         }
 
         func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             (cell as? ComicPageCell)?.artwork.task?.cancel()
+            guard imageRows.indices.contains(indexPath.item) else { return }
+            let row = imageRows[mappedIndex(indexPath.item)]
+            displayedRows.remove(row)
+            pruneInflight()
         }
 
         // MARK: - Position and navigation
@@ -658,17 +754,21 @@ struct ReaderComicView: UIViewRepresentable {
             publishPosition(force: true)
         }
 
-        /// 是否处于用户拖动 / 惯性滑动 / 自动翻页过程中。
-        private var isScrolling: Bool {
-            if displayLink != nil { return true }
+        /// 是否处于用户拖动 / 惯性滑动。
+        private var isUserScrolling: Bool {
             for scroll in [table, pager].compactMap({ $0 }) {
                 if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { return true }
             }
             return false
         }
 
-        /// 上报阅读位置；滚动过程中对连续位置变化节流（页码变化仍立即上报），
-        /// 避免每个滚动帧都触发上层 SwiftUI 大视图重算导致滑动卡顿。
+        /// 是否处于用户拖动 / 惯性滑动 / 自动翻页过程中。
+        private var isScrolling: Bool {
+            displayLink != nil || isUserScrolling
+        }
+
+        /// 上报阅读位置；滚动过程中统一节流（含图片页码变化），
+        /// 避免每张图片切换都触发上层 SwiftUI 大视图重算导致滑动卡顿。
         private func publishPosition(force: Bool = false) {
             let position: Int
             let page: Int
@@ -698,11 +798,16 @@ struct ReaderComicView: UIViewRepresentable {
             } else { return }
             let values = Progress(position: position, page: page, count: imageRows.count)
             guard lastPublished != values else { return }
-            let pageChanged = lastPublished?.page != values.page || lastPublished?.count != values.count
             let now = CACurrentMediaTime()
-            if !force, isScrolling, !pageChanged, now - lastPublishTimestamp < 0.2 {
-                scheduleCoalescedPublish(after: 0.2 - (now - lastPublishTimestamp))
-                return
+            let throttle: CFTimeInterval = 0.25
+            if !force {
+                // 用户拖动/惯性滑动期间完全不回调上层 SwiftUI，滚动停止后统一上报最终位置，
+                // 避免每张图片切换都触发阅读页整棵视图树重算造成掉帧。
+                if isUserScrolling { return }
+                if isScrolling, now - lastPublishTimestamp < throttle {
+                    scheduleCoalescedPublish(after: throttle - (now - lastPublishTimestamp))
+                    return
+                }
             }
             publishCoalesce?.cancel()
             publishCoalesce = nil
@@ -720,12 +825,13 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         private func scheduleCoalescedPublish(after delay: TimeInterval) {
-            publishCoalesce?.cancel()
+            // 已有待执行的合并任务时不再重建，避免滚动每帧取消/创建 DispatchWorkItem。
+            guard publishCoalesce == nil else { return }
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.publishCoalesce = nil
                 guard self.restorePosition == nil else { return }
-                self.publishPosition(force: true)
+                self.publishPosition(force: !self.isScrolling)
             }
             publishCoalesce = work
             DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, 0.02), execute: work)
@@ -742,7 +848,10 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-            if restorePosition == nil { publishPosition(force: true) }
+            if !decelerate {
+                applyDeferredGeometryIfNeeded()
+                if restorePosition == nil { publishPosition(force: true) }
+            }
             guard scrollView === pager, let start = dragStart else { return }
             dragStart = nil
             let x = scrollView.contentOffset.x
@@ -754,10 +863,12 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            applyDeferredGeometryIfNeeded()
             if restorePosition == nil { publishPosition(force: true) }
         }
 
         func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            applyDeferredGeometryIfNeeded()
             if restorePosition == nil { publishPosition(force: true) }
         }
 
@@ -950,22 +1061,30 @@ private final class ComicPageCell: UICollectionViewCell {
     }
 }
 
-/// 限制同时解码的图片数量，避免快速滑动时并发解码占满 CPU 导致滚动掉帧。
+/// 限制同时解码的图片数量，并按任务优先级放行：可见页优先于预取，避免预取占住名额。
 private actor ComicImageDecodeGate {
+    private struct Waiter {
+        let priority: TaskPriority
+        let sequence: Int
+        let continuation: CheckedContinuation<Void, Never>
+    }
+
     static let shared = ComicImageDecodeGate(limit: 2)
     private var active = 0
     private let limit: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
+    private var nextSequence = 0
 
     init(limit: Int) { self.limit = limit }
 
-    func acquire() async {
-        if active < limit {
+    func acquire(priority: TaskPriority) async {
+        if active < limit, waiters.isEmpty {
             active += 1
             return
         }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            waiters.append(continuation)
+            waiters.append(Waiter(priority: priority, sequence: nextSequence, continuation: continuation))
+            nextSequence += 1
         }
     }
 
@@ -973,8 +1092,18 @@ private actor ComicImageDecodeGate {
         if waiters.isEmpty {
             active = max(0, active - 1)
         } else {
-            // 直接把名额交给下一个等待者，active 保持不变。
-            waiters.removeFirst().resume()
+            // 选出优先级最高（rawValue 越大越高）且最早排队的等待者，直接把名额交给它。
+            var best = 0
+            for index in waiters.indices {
+                let candidate = waiters[index]
+                let current = waiters[best]
+                if candidate.priority.rawValue > current.priority.rawValue ||
+                    (candidate.priority.rawValue == current.priority.rawValue && candidate.sequence < current.sequence) {
+                    best = index
+                }
+            }
+            let next = waiters.remove(at: best)
+            next.continuation.resume()
         }
     }
 }

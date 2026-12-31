@@ -15,7 +15,7 @@
   - `Tests/LegadoCoreTests/ReaderInteractionPoliciesTests.swift`
   - `Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与实机手势效果以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建。
+- **构建记录**：提交 `1794a9f`，GitHub Actions `Build IPA` [run #38](https://github.com/cbb0924/test/actions/runs/52977700869) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`，SHA256 `fb9369f47f7d150408eda20ad97b8d39fb47cd3e91061f37fb350c436ce3f121`。
 
 ## 2026-12-31（修复启动瞬间闪现空书源 / 空书架导入提示页）
 

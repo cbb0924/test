@@ -14,7 +14,7 @@
 - **关键文件**：
   - `App/Features/Reader/ReaderComicView.swift`
 - **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与真机滑动流畅度以 GitHub Actions `Build IPA` 与实机验证为准。
-- **构建记录**：待构建完成后补充。
+- **构建记录**：提交 `d99e4c3`，GitHub Actions `Build IPA` [run #36](https://github.com/cbb0924/test/actions/runs/52911497575) 结论 `success`；产物 `artifacts/legado-unsigned.ipa`，SHA256 `32bed0bb50caaf1eae4c8660c549f709c5c36a3fa212160f421dd85ffcb33eaa`。
 
 ## 2026-12-31（侧边栏拖动手势与性能修复 + 漫画/图库滑动流畅化与黑底刷新占位 + 冷启动隐藏分组零闪现 + 构建任务排队）
 

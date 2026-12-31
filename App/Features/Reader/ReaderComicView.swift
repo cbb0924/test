@@ -844,23 +844,33 @@ struct ReaderComicView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if scrollView === table { handleEdgeTurnIfNeeded(scrollView) }
             if restorePosition == nil { publishPosition() }
         }
 
         /// 条漫滚动到最底部后继续上滑进入下一章，到达最顶部后继续下滑进入上一章末尾。
-        private func handleEdgeTurnIfNeeded(_ scroll: UIScrollView) {
-            guard edgeDragActive, !edgeTurnConsumed, restorePosition == nil else { return }
+        /// 只在手指抬起时触发，避免切章过程中新章节继续接收同一手势而滑动；同时收回越界偏移并暂停滚动。
+        private func handleEdgeTurnOnRelease(_ scroll: UIScrollView) -> Bool {
+            guard edgeDragActive, !edgeTurnConsumed, restorePosition == nil else { return false }
             guard let direction = ComicEdgeTurnPolicy.direction(
                 offsetY: scroll.contentOffset.y,
                 contentHeight: scroll.contentSize.height,
                 boundsHeight: scroll.bounds.height,
                 topInset: scroll.adjustedContentInset.top,
                 bottomInset: scroll.adjustedContentInset.bottom
-            ) else { return }
+            ) else { return false }
             edgeTurnConsumed = true
+            // 先回到可滚动边界并暂停滚动，取消橡皮筋回弹与惯性，确保新章节进来时不会自动继续滑动。
+            let minimum = -scroll.adjustedContentInset.top
+            let maximum = max(minimum, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x,
+                                            y: min(max(scroll.contentOffset.y, minimum), maximum)), animated: false)
+            scroll.isScrollEnabled = false
             pause()
             owner.onChapter(direction)
+            DispatchQueue.main.async { [weak self] in
+                self?.table?.isScrollEnabled = true
+            }
+            return true
         }
 
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -875,7 +885,9 @@ struct ReaderComicView: UIViewRepresentable {
 
         func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
             if scrollView === table {
+                let turned = handleEdgeTurnOnRelease(scrollView)
                 edgeDragActive = false
+                if turned { return }
             }
             if !decelerate {
                 applyDeferredGeometryIfNeeded()

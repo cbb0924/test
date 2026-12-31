@@ -2,6 +2,21 @@
 
 > 每次改动在文件顶部追加一条记录，勿删除历史条目。
 
+## 2026-12-31（缓存进度条移入状态栏细线 + 条漫越界切章改为松手触发且不再续滑）
+
+- **类型**：体验优化 / 修复
+- **改动摘要**：
+  1. 缓存进度条不再遮挡画面（`App/Features/Media/CacheStatusOverlay.swift`）：去掉顶部黑色胶囊浮层（图标、任务数、百分比与阴影），改为贴合顶部状态栏下沿的 3pt 细进度线（主题强调色填充 + 半透明轨道，左右留 10pt 边距），只占状态栏安全区底部边缘，不覆盖阅读、漫画或视频内容；仍保留 `cache.statusBar` 无障碍标识与进度汇总朗读。
+  2. 条漫边界切章改为松手触发（`App/Features/Reader/ReaderComicView.swift`）：去掉拖动过程中 `scrollViewDidScroll` 即时切章，改为在 `scrollViewDidEndDragging` 松手时按 `ComicEdgeTurnPolicy` 判断是否越过顶部 / 底部阈值；切章前先把越界偏移收回到可滚动边界并临时关闭滚动一个事件循环，取消橡皮筋回弹与惯性，避免新章节接手同一手势继续滑动或跳动。
+  3. 保持滑到底 / 滑到顶后再滑一下才进入上一章末尾 / 下一章顶部的交互；每次拖动只触发一次，松手后可再次触发；仅响应用户拖动，惯性滑动与自动翻页保持原逻辑。
+  4. 更新测试（`Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift`）：覆盖拖动超过阈值但未松手不切章、松手触发一次、偏移收回边界、滚动临时锁定并自动恢复、松手后可再次触发。
+- **关键文件**：
+  - `App/Features/Media/CacheStatusOverlay.swift`
+  - `App/Features/Reader/ReaderComicView.swift`
+  - `Tests/LegadoReaderTests/ReaderScrollGeometryTests.swift`
+- **验证**：`scripts/check_embedded_js.py` 13 段内嵌 JS 通过；`scripts/tests` 8 项单测通过；改动文件无尾随空格、`git diff --check` 通过；本机为 Windows 无 Xcode，编译与真机手感以 GitHub Actions `Build IPA` 与实机验证为准。
+- **构建记录**：待构建。
+
 ## 2026-12-31（条漫滚动边界越界自动切换上一章 / 下一章）
 
 - **类型**：功能 / 体验优化

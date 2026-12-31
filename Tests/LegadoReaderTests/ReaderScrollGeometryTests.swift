@@ -1864,21 +1864,29 @@ final class ReaderComicGeometryTests: XCTestCase {
             table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance - 8)),
                                   animated: false)
             try await Task.sleep(nanoseconds: 60_000_000)
-            XCTAssertTrue(chapters.isEmpty)
-            // 越过阈值触发一次相邻章节切换。
-            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 16)),
-                                  animated: false)
-            try await waitForComic { chapters == [boundary] }
-            // 同一次拖动继续越界或橡皮筋回弹都不再重复触发。
-            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 60)),
-                                  animated: false)
-            try await Task.sleep(nanoseconds: 60_000_000)
-            XCTAssertEqual(chapters, [boundary])
             table.delegate?.scrollViewDidEndDragging?(table, willDecelerate: false)
-            // 松手后再次拖动可重新触发。
+            XCTAssertTrue(chapters.isEmpty)
+            // 再次拖动越过阈值：拖动中不立即切章，松手后才触发一次相邻章节切换。
             table.delegate?.scrollViewWillBeginDragging?(table)
             table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 16)),
                                   animated: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            XCTAssertTrue(chapters.isEmpty)
+            table.delegate?.scrollViewDidEndDragging?(table, willDecelerate: true)
+            // 松手时同步触发一次切章，偏移收回到可滚动边界，并暂时锁定滚动避免新章节继续滑动。
+            XCTAssertEqual(chapters, [boundary])
+            XCTAssertEqual(table.contentOffset.y, startOffset, accuracy: 0.5)
+            XCTAssertFalse(table.isScrollEnabled)
+            try await waitForComic { table.isScrollEnabled }
+            // 同一次拖动不会再触发，松手后可再次拖动触发。
+            table.delegate?.scrollViewDidEndDragging?(table, willDecelerate: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            XCTAssertEqual(chapters, [boundary])
+            table.delegate?.scrollViewWillBeginDragging?(table)
+            table.setContentOffset(CGPoint(x: 0, y: startOffset + CGFloat(boundary) * (ComicEdgeTurnPolicy.pullDistance + 16)),
+                                  animated: false)
+            try await Task.sleep(nanoseconds: 60_000_000)
+            table.delegate?.scrollViewDidEndDragging?(table, willDecelerate: false)
             try await waitForComic { chapters == [boundary, boundary] }
         }
     }
